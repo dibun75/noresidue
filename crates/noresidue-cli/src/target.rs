@@ -99,9 +99,9 @@ impl Target {
         };
         let mut blocks = BTreeSet::new();
         for segment in &code {
-            for (n, word) in segment.bytes.chunks_exact(4).enumerate() {
+            for (n, word) in segment.bytes.as_chunks().0.iter().enumerate() {
                 let pc = segment.ipa + n as u64 * 4;
-                let word = u32::from_le_bytes(word.try_into().unwrap());
+                let word = u32::from_le_bytes(*word);
                 let Some((offset, conditional)) = branch(word) else { continue };
                 blocks.insert(pc.wrapping_add_signed(offset));
                 if conditional {

@@ -114,8 +114,7 @@ impl Image {
         let stop = vm.run(PROBE)?;
         let mut bytes = vec![0; self.labels.len() * 8];
         vm.read(REPORT, &mut bytes)?;
-        let words = bytes.chunks_exact(8);
-        let values = words.map(|w| u64::from_le_bytes(w.try_into().unwrap())).collect();
+        let values = bytes.as_chunks().0.iter().copied().map(u64::from_le_bytes).collect();
         Ok(View { stop, labels: self.labels.clone(), values, idle, ram })
     }
 

@@ -72,6 +72,9 @@ cargo run --release -p noresidue-cli -- fuzz --target targets/stb_image/target.e
 - **Every crash is confirmed** before it is reported: once more after a reset, and once in a new VM.
 - Crashes are grouped by where they happened, not by input.
 
+The build script needs `ld.lld`, which comes with Rust from rustup. With Homebrew's Rust, run
+`brew install lld` first.
+
 The example is stb_image 2.08, from 2015, chosen for its known bugs. A million inputs find four crash
 sites, all of which also fail in a normal macOS build ([finding 15](FINDINGS.md)).
 

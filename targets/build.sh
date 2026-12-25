@@ -3,11 +3,20 @@
 # Builds the C files in <directory> into <directory>/target.elf, which
 # `noresidue fuzz --target` accepts. They must define the libFuzzer entry point,
 #   int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
-# Needs Apple's clang, and the linker that comes with the Rust toolchain.
+# Needs Apple's clang, and ld.lld: from $LLD, PATH or a rustup toolchain.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 dir=$1
-lld=$(rustc --print sysroot)/lib/rustlib/aarch64-apple-darwin/bin/gcc-ld/ld.lld
+# Homebrew's Rust has no linker of its own, so look in more than one place.
+for lld in "${LLD:-}" "$(command -v ld.lld || true)" \
+    "$(rustc --print sysroot)/lib/rustlib/aarch64-apple-darwin/bin/gcc-ld/ld.lld" \
+    "${RUSTUP_HOME:-$HOME/.rustup}"/toolchains/*/lib/rustlib/aarch64-apple-darwin/bin/gcc-ld/ld.lld; do
+    [ -x "$lld" ] && break
+done
+[ -x "$lld" ] || {
+    echo "build.sh: no ld.lld. Install Rust with rustup or run: brew install lld" >&2
+    exit 1
+}
 objects=$(mktemp -d)
 trap 'rm -rf "$objects"' EXIT
 n=0
