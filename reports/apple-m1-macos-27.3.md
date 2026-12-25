@@ -17,7 +17,7 @@ Each line is an audit of a reset with one step left out on purpose.
 |---|---|---|
 | LastDirtyPage | caught in trial 1 | `halt` |
 | HostWriteTracking | caught in trial 1 | `halt` |
-| InstructionCache | caught in trial 2 | `patch and call a function to return 0xc9bc` |
+| InstructionCache | caught in trial 13 | `patch and call a function to return 0xf29e` |
 | WriteProtection | caught in trial 3 | `halt` |
 | TranslationFlush | caught in trial 11 | `read through another mapping of an address` |
 | DebugRegisters | caught in trial 1 | `msr DBGWCR2_EL1, 0x110ab99f` |

@@ -57,23 +57,36 @@ watchdog fired during that same run.
 
     cargo test -p noresidue-core a_late_watchdog -- --test-threads=1
 
-## 6. Stage-1 translations leaked from one run to the next
+## 6. Stage-1 translations leaked from one run to the next, twice
 
-**Bug.** Found by the adversarial suite. A guest that turned on its own MMU, without a `TLBI`,
-sometimes read through a page-table mapping from the *previous* run: 46 to 66 of 200 runs. RAM
-matched the snapshot every time, so `verify_ram_matches_snapshot()` could not see it. It happened
-only when the guest had written no page.
+**Bug.** A guest that turned on its own MMU, without a `TLBI`, read through a page-table mapping from
+the *previous* run. RAM matched the snapshot every time, so `verify_ram_matches_snapshot()` could not
+see it.
 
-**Root cause.** Taking a stage-2 permission away flushes the VM's TLB, so restoring a page the
-guest wrote hid the problem. A restore with no such page flushed nothing. Re-protecting an already
-protected page does not help: `hv_vm_protect` is a no-op when the permissions do not change (still
-46 to 66 stale runs). `full_restore_snapshot()` had the same bug.
+**First fix, which was wrong.** `hv_vm_protect` was seen to flush the guest's TLB when it takes a
+permission away. So if no page needed protecting again, a restore took execute permission from page 0
+and gave it back. The adversarial test passed, and this file said the leak was closed.
 
-**Fix.** If no page needs re-protecting, `flush_guest_tlb` in `snapshot.rs` takes execute access
-from page 0 and gives it back. This adds about 1 us to a restore in which the guest wrote nothing.
-`hv_vcpu_invalidate_tlb` also worked at a similar cost, but needs macOS 27.
+**What the audit found.** It was still open. In a direct experiment 205,626 of 205,930 translations
+were stale after a restore. Changing a permission flushes only if the page is in the TLB with that
+permission in use:
+
+| Change | Flushes the guest's TLB? |
+|---|---|
+| Take execute from a page the guest has executed | yes |
+| Take write from a page the guest has written | yes |
+| Take a permission from a page the guest has not used | **no** |
+| Take a permission from all of RAM | yes, but costs about 20 us |
+| Set the permissions a page already has | no |
+
+The test's guest ran from page 0, so the test used the one page for which the fix worked.
+
+**Fix.** `flush_guest_tlb` in `vm.rs` makes the guest itself run `TLBI VMALLE1IS` from a page of its
+own, on every restore. It costs about 0.6 us, and left 0 stale translations.
+`hv_vcpu_invalidate_tlb` would do too, but needs macOS 27.
 
     cargo test -p noresidue-guests --test adversarial stage1_translations -- --test-threads=1
+    cargo test --release -p noresidue-audit --features sabotage -- --test-threads=1
 
 ## 7. Unaligned accesses fault while the guest's MMU is off
 
@@ -97,7 +110,8 @@ of adjacent pages. The guest that dirties every second page is the worst case: n
 | 512 scattered | 2,705 us | 4,423 us | 1.6x |
 | 1,984 scattered (all that fit) | 15,252 us | 15,721 us | 1.03x |
 
-The table is from a quiet machine (load average 3.5). Three earlier runs at 5.5 to 6.5 slowed the full
+The table is from a quiet machine (load average 3.5), before every restore flushed the TLB (finding 6),
+which added about 0.6 us to each. Three earlier runs at 5.5 to 6.5 slowed the full
 copy more than the dirty-page restore, which made the speedups look larger (21x at 64 adjacent pages).
 
 In all five runs, scattered pages never reached a crossover. Adjacent pages reached one in a single run,
@@ -207,6 +221,50 @@ moves up to N elements each time, hence the square.
 
     cargo run --release -p noresidue-bench --example protect_cost
 
+## 13. A breakpoint register reads 0 until something writes it, then `0x1e0`
+
+**Bug.** Found by the audit. `DBGBCR<n>_EL1` has bits that always read as 1 on M1. In a new VM they
+read as 0 all the same, until the first write to the register. Resetting the debug registers after a
+guest had used them (finding 10) wrote the zeros back, and the guest then read `0x1e0`. A run could
+tell that an earlier run had used the debug registers.
+
+**Fix.** `Vm::new` writes each of them once, so they always read `0x1e0`.
+
+    cargo test --release -p noresidue-audit --features sabotage -- --test-threads=1
+
+## 14. Some of what a guest can read belongs to the physical core
+
+These differ between two runs without any leak, so the audit ignores them:
+
+| Register | What changes |
+|---|---|
+| `CCSIDR_EL1` | Cache geometry: `0x700fe03a` or `0x701fe03a`, for performance and efficiency cores |
+| `MDSCR_EL1`, `MDCCSR_EL0`, bits 29 and 30 | Come and go with the core. Every guest access that could set them traps |
+| `CNT*CT*_EL0`, `CNT*_TVAL_EL0` | Running time |
+
+Consequence: a guest can tell which kind of core it runs on.
+
+    cargo run --release -p noresidue-cli -- audit
+
+## 15. Fuzzing a real C library: stb_image 2.08
+
+An old release, from 2015, chosen because it has known bugs. One million inputs take under a minute at
+about 22,000 per second. They reach about 2,100 of 3,314 blocks and end at the same four crash sites
+with seeds 1 and 2: assertions in `stbi__extend_receive` (inlined in two places),
+`stbi__create_png_image_raw` and `stbi__convert_format`. All of them also fail in a normal macOS build.
+With AddressSanitizer the last one is a heap buffer overflow. These say nothing about current
+releases.
+
+Two mistakes on the way:
+- All failed assertions stop at the same `HVC`, so they counted as one crash. The caller in `X30` is
+  now part of a crash's identity.
+- Before crashes were grouped by location, the built-in parser with 4 planted bugs reported 108
+  "unique" ones. It now reports 4.
+
+    sh targets/build.sh targets/stb_image
+    cargo run --release -p noresidue-cli -- fuzz --target targets/stb_image/target.elf \
+        --corpus targets/stb_image/seeds --iters 1000000
+
 ## Security and isolation
 
 What one run cannot pass to the next, each covered by a test:
@@ -215,7 +273,7 @@ What one run cannot pass to the next, each covered by a test:
 - General, SIMD, system and pointer authentication registers (`registers_do_not_leak_between_runs`,
   finding 11).
 - Breakpoints, watchpoints and other debug state (finding 10).
-- Stage-1 translations (finding 6), and a late watchdog cancel (finding 5).
+- Stage-1 translations (finding 6), whether debug registers were used before (finding 13), and a late watchdog cancel (finding 5).
 
 What is **not** covered:
 

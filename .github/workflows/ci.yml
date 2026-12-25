@@ -1,0 +1,22 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings -W clippy::undocumented_unsafe_blocks
+      # Hosted runners are VMs without Hypervisor.framework, so tests that need
+      # a guest are only built here. Run them on a Mac before a release.
+      - run: cargo test --workspace --no-run
+      - run: cargo test -p noresidue-core --lib
+      - run: cargo test -p noresidue-guests --lib
+      - run: cargo test -p noresidue-bench
+      - run: sh targets/build.sh targets/stb_image

@@ -14,6 +14,9 @@ EL1 guest memory, track every mutated 16 KiB guest page via `hv_vm_protect` stag
 faults, and restore clean snapshot state by copying back ONLY dirty pages. That takes microseconds
 for a few dirty pages and grows with their number (F8).
 
+Second thesis: a reset is only useful if nothing survives it, and that can be tested. The audit
+(section 9) compares what a guest can see after a reset with what it sees in a new VM.
+
 ### Explicit Non-Goals
 - No Linux kernel boot, no VirtIO-PCI stack, no GUI/Electron/web server.
 - No third-party hypervisor wrapper crates (`applevisor`, etc.); direct minimal FFI verified
@@ -25,7 +28,8 @@ All IPA addresses and sizes MUST be aligned to `PAGE_SIZE = 16_384` (0x4000).
 
 | IPA Range                   | Size   | Purpose                                         |
 |-----------------------------|--------|-------------------------------------------------|
-| `0x0000_0000 - 0x08FF_FFFF` | Unmapped | Guard region (access MUST trap as Data/Inst Abort). `VBAR_EL1` starts at 0, so guest exceptions land here (section 3) |
+| `0x0800_0000 - 0x0800_3FFF` | 16 KiB | Execute-only. The four instructions a reset runs to flush the guest's TLB (F6) |
+| Rest of `0x0000_0000 - 0x08FF_FFFF` | Unmapped | Guard region (access MUST trap as Data/Inst Abort). `VBAR_EL1` starts at 0, so guest exceptions land here (section 3) |
 | `0x0900_0000 - 0x0900_3FFF` | 16 KiB | Emulated PL011-lite MMIO UART. Only offset +0x00 exists |
 | `0x4000_0000 - (base+size)` | Configurable (default 16 MiB) | Guest RAM (code + stack + data + fuzz input) |
 
@@ -43,7 +47,8 @@ Guest code communicates termination/status via AArch64 `HVC` instructions:
   clean RAM + vCPU register state at this exact PC (advanced past the HVC) and write-protects
   writable RAM pages for subsequent dirty-page tracking.
 - `HVC #0x0003`: Guest self-reported crash/assertion failure (`ExitReason::GuestPanic { code: x0 }`).
-- Any other `HVC` immediate -> `ExitReason::UnknownHypercall(imm)`.
+- Any other `HVC` immediate -> `ExitReason::UnknownHypercall(imm)`. A guest that jumps to the flush
+  page ends with `UnknownHypercall(0xf1)`.
 
 On an `HVC` exit the hardware has already advanced `PC`; the VMM must not add 4 (F3).
 
@@ -91,10 +96,9 @@ EL1 vectors. The host never sees them as `EC = 0x00` (F2).
    - For each extent, copies the bytes back from `baseline_ram` and calls `sys_icache_invalidate`.
      Without the latter the guest can execute stale instructions although RAM is correct (F4).
    - For each extent of *guest-written* pages, calls `hv_vm_protect(start, len, READ | EXEC)` once.
-   - If there is no guest-written page, flushes the guest's TLB by taking execute permission from
-     page 0 and giving it back. `hv_vm_protect` flushes only when a permission really changes, and
-     stage-1 translations would otherwise reach the next run (F6). The condition is "no page was
-     re-protected", not "no page was dirty": host-written pages do not cause a flush.
+   - Always flushes the guest's TLB, by running `TLBI VMALLE1IS; DSB ISH; ISB; HVC` on the vCPU with
+     the MMU off. Stage-1 translations would otherwise reach the next run. No call of the framework
+     that exists on macOS 15 does this reliably (F6).
    - Restores the registers, then clears the dirty-page list, the serial buffer and its drop count.
    - Returns the number of dirty pages.
    - `full_restore_snapshot()` gives the same guarantees but copies all of RAM.
@@ -111,7 +115,8 @@ Restored on every reset:
 - `TPIDR_EL0`, `TPIDR_EL1`, `TPIDRRO_EL0`, `CNTKCTL_EL1`, `CNTV_CTL_EL0`, `CNTV_CVAL_EL0`.
 - `MDSCR_EL1` and the ten pointer authentication key registers.
 
-Restored only if the guest wrote a debug register (F10):
+Written once when the VM is created (F13), then restored only if the guest wrote a debug register
+(F10):
 - `DBGBVR<n>_EL1`, `DBGBCR<n>_EL1`, `DBGWVR<n>_EL1`, `DBGWCR<n>_EL1`, `MDCCINT_EL1`.
 - `hv_vcpu_set_trap_debug_reg_accesses` is always on. The VMM performs these accesses for the guest,
   which counts one `other_exits` each, and notes writes. Debug registers that the framework cannot
@@ -193,14 +198,48 @@ impl Vm {
     pub fn clear_serial_output(&mut self);
     pub fn telemetry(&self) -> TelemetrySnapshot;
     pub fn verify_ram_matches_snapshot(&self) -> bool;
+    pub fn pc(&self) -> Result<u64, VmError>;
+    pub fn ram_end(&self) -> u64;
+    // Coverage: the first execution of each of these instructions is reported once.
+    pub fn set_coverage_points(&mut self, points: &[u64]) -> Result<(), VmError>;
+    pub fn take_new_coverage(&mut self) -> Vec<u64>;
+    // Only with the feature `sabotage`: leaves one step out of every restore.
+    pub fn sabotage(&mut self, step: RestoreStep);
 }
 ```
 
 `ExitReason::IllegalInstruction` covers every guest exception described in section 3, not only
 undefined instructions.
 
-## 8. File Ownership Rules (Parallel Streams)
-- **Stream 1:** `crates/noresidue-core/**`, `crates/noresidue-cli/**`
-- **Stream 2:** `crates/noresidue-guests/**`, `tests/**`, appends findings to `FINDINGS.md`
-- **Stream 3:** `crates/noresidue-bench/**`, `benches/**`
-- Shared: `README.md`, `docs/**`. `docs/ADR-001-initial-spec.md` is a record and is never edited.
+## 8. Fuzz Targets
+`noresidue fuzz --target FILE` accepts a statically linked, little-endian AArch64 ELF64 (`ET_EXEC`)
+whose segments lie in guest RAM, or raw code loaded and entered at `RAM_BASE`.
+- The target runs from its entry point to `HVC #2`, which is where the snapshot is taken.
+- Before each run the host places the input so that it *ends* at the end of RAM, and sets `X0` to its
+  address and `X1` to its length. A read past the end of the input is then an unmapped access.
+- The run ends with `HVC #1`. `HVC #3`, an unmapped access or an exception is a crash, a timeout is a
+  hang.
+- A crash is identified by its kind, `PC` and `X30`. It is reported only after the same input was run
+  again after a reset and in a new VM. The report says if either did not crash.
+- Coverage points are the targets of direct branches in executable segments, and the instruction after
+  each conditional one. Data in an executable segment could be mistaken for code.
+
+`targets/build.sh DIR` builds C code that defines `LLVMFuzzerTestOneInput` into such an ELF. The guest
+has a small libc and no sanitizers: memory errors show only if they fault or fail an assertion.
+
+## 9. The Audit (`crates/noresidue-audit`)
+Everything a guest can observe is compared between two runs of the same probe: in a new VM where
+nothing else ran, and after a random guest program and a reset.
+- **Compared:** `X0..X30`, `PC`, `SP`, `Q0..Q31`, all of RAM, every system register encoding with
+  `op0` 2 or 3 that can be read at EL1 (found by trying each), the result of running code that the
+  program had patched (instruction cache), and memory behind a virtual address that the program had
+  mapped elsewhere (TLB).
+- **Excluded:** implementation-defined registers (`op0 = 3`, `CRn` 11 and 15), running counters and
+  timer values, and bits that belong to the physical core (F14).
+- A difference is shrunk to the shortest program that still causes it.
+- **Self-test:** the audit is repeated with each step of the restore left out in turn. Each must be
+  reported, except those that restore a register no guest can change on this CPU.
+- Any VMM can be audited by implementing the trait `Subject`.
+
+An audit without findings is evidence and not proof. It covers the state listed here, on the chip and
+macOS version where it ran. Results by chip are in `reports/`.

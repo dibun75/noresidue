@@ -1,18 +1,100 @@
 # noresidue
 
-noresidue runs bare-metal ARM64 code in a single-vCPU EL1 guest on Apple Silicon, using
-Hypervisor.framework through hand-written FFI. It takes a snapshot of RAM and registers, tracks the
-16 KiB pages the guest writes with stage-2 write protection, and resets the guest by restoring only
-those pages.
+**A snapshot-and-reset microVM for Apple Silicon that checks its own reset.**
 
-![noresidue --help, then a 150,000-input fuzz run in the dashboard](docs/demo.gif)
+Fuzzers and sandboxes run untrusted code, then reset a VM instead of starting a new one. That is fast,
+and correct only if nothing survives the reset: no register, no cached address translation, no stale
+instruction. noresidue resets an ARM64 guest in microseconds on Hypervisor.framework. Then it goes
+looking for what it left behind:
+
+```console
+$ noresidue audit
+- Registers compared: 135 system registers, of which a guest can change 64, plus X0-X30, PC, SP and Q0-Q31
+- Also compared: all of RAM, the instruction cache and the TLB
+- Trials: 10000 random programs, seed 1
+
+**No residue.** After every reset the guest saw what it sees in a new VM.
+```
+
+The audit is worth having because it was right about us. noresidue had 100 passing tests, one of them
+for this very problem, when the audit showed that a guest could still read memory through the page
+tables of the run before it ([finding 6](FINDINGS.md)).
+
+![noresidue --help, then a fuzz run in the dashboard](docs/demo.gif)
+
+## Quickstart
+
+Needs an Apple Silicon Mac, macOS 15 or later, Rust and the Xcode command line tools. Tested only on
+an M1 with macOS 27.3. The cargo runner signs each binary with the hypervisor entitlement.
+
+```sh
+cargo run --release -p noresidue-cli -- audit              # is the reset clean on this Mac?
+cargo run --release -p noresidue-cli -- fuzz --tui         # fuzz the built-in parser; q quits
+cargo run --release -p noresidue-cli -- run hello-uart     # run one guest
+
+cargo test --workspace -- --test-threads=1                 # one VM per process, so never in parallel
+cargo run --release -p noresidue-bench                     # rewrites benches/results/
+```
+
+## The audit
+
+1. Try every system register encoding, to learn which ones a guest can read and which it can change.
+2. Record everything a probe can see in a new VM.
+3. Run a random program that writes registers, memory, code and page tables. Reset. Probe again.
+4. If anything differs, shrink the program to the shortest one that still causes it.
+
+**Who audits the audit?** `audit --self-test` leaves out one step of the reset at a time and checks
+that the audit notices. On an M1 it catches all 108 steps whose absence a guest can observe. The other
+two restore registers that a guest cannot change there.
+
+**Other chips.** Registers and caches differ between chips, so a result counts for one chip and one
+macOS version. [reports/](reports/README.md) collects them. It has only an M1 so far, and running the
+audit on another Mac is the most useful contribution.
+
+**Other VMMs.** The audit runs on anything that implements a trait with six methods: write, read, run,
+snapshot, reset and registers. See `Subject` in [crates/noresidue-audit](crates/noresidue-audit).
+
+## Fuzzing your own C code
+
+Write a libFuzzer entry point, then build and run it:
+
+```sh
+sh targets/build.sh targets/stb_image        # any directory with LLVMFuzzerTestOneInput
+cargo run --release -p noresidue-cli -- fuzz --target targets/stb_image/target.elf \
+    --corpus targets/stb_image/seeds --iters 1000000 --save crashes
+```
+
+- **Coverage** comes from one-shot breakpoints, so the code needs no instrumentation. A block costs one
+  exit the first time it runs and nothing afterwards.
+- **Every crash is confirmed** before it is reported: once more after a reset, and once in a new VM.
+- Crashes are grouped by where they happened, not by input.
+
+The example is stb_image 2.08, from 2015, chosen for its known bugs. A million inputs find four crash
+sites, all of which also fail in a normal macOS build ([finding 15](FINDINGS.md)).
+
+Limits: one thread, no operating system, a very small libc, and no sanitizers in the guest. A memory
+error shows only if it faults or trips an assertion. The input ends at the end of RAM, so reading past
+it does fault.
+
+## How it compares
+
+| | noresidue | [ignition](https://github.com/vadika/ignition) | [hyperpom](https://github.com/Impalabs/hyperpom) |
+|---|---|---|---|
+| Runs | bare-metal code, C functions | Linux | AArch64 userland binaries |
+| Aim | a reset you can check | a full microVM: devices, network, snapshots | a fuzzing framework |
+| Audit command for the reset | yes | no | no |
+| Choose it to | check a reset, or fuzz small C code | run Linux programs | fuzz functions of a Mac binary |
+
+If you need Linux, use ignition. noresidue will not boot a kernel.
+
+## How a reset works
 
 ```
  host process (EL0)                                  guest (EL1)
 ┌──────────────────────────────────────┐           ┌───────────────────────────────┐
-│ noresidue-cli   noresidue-bench            │           │ payload: code, stack, data    │
+│ noresidue-cli, -audit, -bench        │           │ code, stack, data             │
 │      └──────────┬─┘                  │           │                               │
-│            noresidue-core               │  hv_vcpu  │ RAM   0x4000_0000  16 MiB     │
+│          noresidue-core              │  hv_vcpu  │ RAM   0x4000_0000  16 MiB     │
 │  Vm::run ── exit decoding ───────────┼── _run ──▶│       0x4010_0000  fuzz input │
 │  watchdog thread ── hv_vcpus_exit    │           │                               │
 │                                      │◀─ exits ──┤ HVC #1 halt  #2 snap  #3 panic│
@@ -25,72 +107,49 @@ those pages.
 │ stage-2 tables (Hypervisor.framework, EL2)                                       │
 │   snapshot:     all RAM becomes R+X                                              │
 │   first store:  data abort ─▶ mark page dirty, make it R+W+X, retry the store    │
-│   restore:      copy dirty pages back, invalidate I-cache, R+X once per extent   │
+│   restore:      copy dirty pages back, invalidate I-cache, R+X once per extent,  │
+│                 flush the guest's TLB, write every register back                 │
 └──────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 The exact contract is in [SPEC.md](SPEC.md). The specification the project started from is
 [ADR-001](docs/ADR-001-initial-spec.md).
 
-## Quickstart
+## What the hardware taught us
 
-Needs an Apple Silicon Mac, macOS 15 or later, Rust and the Xcode command line tools. Tested only on
-an M1 with macOS 27.3. The cargo runner signs each binary with the hypervisor entitlement.
+1. **Taking a stage-2 permission away flushes the TLB only sometimes:** only for a page the guest has
+   used with that permission. A reset that relies on it leaks the previous run's page tables
+   ([finding 6](FINDINGS.md)).
+2. **The first store to a protected page can be a translation fault.** Stage-2 tables are filled
+   lazily, so handling only permission faults reports ordinary stores as unmapped memory (finding 1).
+3. **Restored code needs instruction cache maintenance.** Without `sys_icache_invalidate` a guest that
+   had modified itself ran the modified code after every byte of RAM was back (finding 4).
+4. **Breakpoints survive a naive reset.** One set in one run fired in the next (finding 10).
+5. **`hv_vcpus_exit` is sticky.** A cancel that arrives just after the guest stopped ends the *next*
+   run, so a late watchdog would time out an innocent input (finding 5).
 
-```sh
-cargo test --workspace -- --test-threads=1    # one VM per process, so never in parallel
-
-cargo run --release -p noresidue-cli -- run hello-uart
-cargo run --release -p noresidue-cli -- run --help         # the other built-in guests, or --file
-cargo run --release -p noresidue-cli -- fuzz --tui         # q quits
-cargo run --release -p noresidue-bench                     # rewrites benches/results/
-```
-
-To call `noresidue run` and `noresidue fuzz --tui` directly, sign the binary once after each build:
-
-```sh
-cargo build --release && sh scripts/hv-runner.sh target/release/noresidue --version
-export PATH="$PWD/target/release:$PATH"
-```
-
-## Hardware findings
-
-1. **The first store to a protected page can be a translation fault.** Stage-2 tables are filled
-   lazily, so a permission fault appears only if the guest has touched the page before. Handling
-   only permission faults reports ordinary stores as unmapped memory
-   ([finding 1](FINDINGS.md)).
-2. **A restore with no page to protect again leaks stage-1 translations.** `hv_vm_protect` flushes
-   the TLB only when a permission changes. With 0 dirty pages, 46 to 66 of 200 runs read through the
-   previous run's page tables, while RAM matched the snapshot (finding 6).
-3. **Restored code needs instruction cache maintenance.** Without `sys_icache_invalidate` a guest
-   that had modified itself ran the modified code after every byte of RAM was back (finding 4).
-4. **`hv_vcpus_exit` is sticky.** A cancel that arrives just after the guest stopped ends the *next*
-   run, so a late watchdog would time out an innocent input (finding 5). Apple's header does mention
-   this one.
-
-[FINDINGS.md](FINDINGS.md) has all twelve, each with a command that reproduces it.
+[FINDINGS.md](FINDINGS.md) has all fifteen, each with a command that reproduces it.
 
 ## Benchmarks
 
-Measured on a quiet but not fully idle machine (load average 3.5, AC power): Apple M1,
-macOS 27.3, 64 MiB guest.
+Apple M1, macOS 27.3, 64 MiB guest, on battery with other programs open (load average 4.3).
 
-| p50 | dirty-page restore | full copy | speedup |
+| p50 | dirty-page reset | full copy | speedup |
 |---|---|---|---|
-| 1 dirty page | 5.00 µs | 2,189 µs | 438x |
-| 64 contiguous | 168 µs | 2,845 µs | 17x |
-| 64 scattered | 287 µs | 2,456 µs | 8.6x |
-| 512 contiguous | 1.44 ms | 3.40 ms | 2.4x |
-| 512 scattered | 2.71 ms | 4.42 ms | 1.6x |
-| 3,967 contiguous (97% of RAM) | 11.4 ms | 11.5 ms | 1.01x |
-| 1,984 scattered (48% of RAM) | 15.3 ms | 15.7 ms | 1.03x |
+| 1 dirty page | 6.79 µs | 2,435 µs | 359x |
+| 64 contiguous | 181 µs | 2,957 µs | 16x |
+| 64 scattered | 296 µs | 2,651 µs | 8.9x |
+| 512 contiguous | 1.44 ms | 3.64 ms | 2.5x |
+| 512 scattered | 2.86 ms | 4.59 ms | 1.6x |
+| 3,967 contiguous (97% of RAM) | 11.0 ms | 11.1 ms | 1.00x |
+| 1,984 scattered (48% of RAM) | 15.8 ms | 16.3 ms | 1.03x |
 
 | | Value |
 |---|---|
-| New VM to first UART byte, p50 | 44.0 µs |
-| HVC exit round trip, p50 | 834 ns |
+| New VM to first UART byte, p50 | 51.4 µs |
+| HVC exit round trip, p50 | 875 ns |
 | UART store round trip, p50 | 958 ns |
-| Fuzzing the built-in parser, one thread | 40,478 execs/s |
+| Fuzzing the built-in parser, one thread, no coverage | 38,651 execs/s |
 
 Contiguous pages are restored with one protection call, scattered pages (every second one) with one
 call each. They are the best and the worst case. This run found no crossover with a full copy for
@@ -109,27 +168,26 @@ Charts and percentiles: [benches/results/report.html](benches/results/report.htm
 else. Unmapped accesses, `SMC` and trapped system registers end the run. Hypervisor.framework and the
 kernel are trusted, and noresidue does not sandbox its own process.
 
-**Between runs:** a restore resets RAM, general, SIMD and system registers, pointer authentication
-keys, stage-1 translations and pending cancels.
+**Between runs:** a reset covers RAM, general, SIMD, system and debug registers, pointer
+authentication keys, the instruction cache, stage-1 translations and pending cancels. The audit is
+evidence for this, not proof.
 
-**Debug registers (`DBGB*`, `DBGW*`, `MDSCR_EL1`, `MDCCINT_EL1`):** isolated and tested. On macOS a
-guest can use hardware breakpoints and watchpoints by default. All but `MDSCR_EL1` used to survive a
-restore, so a breakpoint set in one run could fire in the next. Accesses are now trapped and
-performed by noresidue, and a restore resets the registers if the guest wrote one. The debug registers
-that cannot be reset (OS lock, claim tags, debug channel) are refused (finding 10).
-
-A test writes every architected system register the guest can access and checks that none survives.
-
-**Not covered:** implementation-defined registers, timing (the guest can read a running counter),
-and cache or branch predictor side channels. None of these was tested as an attack surface.
+**Not covered:** implementation-defined registers, timing (the guest can read a running counter), and
+cache or branch predictor side channels.
 
 ## Layout
 
 | Path | Contents |
 |---|---|
-| `crates/noresidue-core` | VM, exit decoding, dirty tracking, snapshots. No dependencies |
-| `crates/noresidue-guests` | A small assembler and the guest payloads |
-| `crates/noresidue-bench` | Benchmarks and the report |
+| `crates/noresidue-core` | VM, exit decoding, dirty tracking, snapshots, coverage. Under 1,800 lines, no dependencies |
+| `crates/noresidue-audit` | The audit |
 | `crates/noresidue-cli` | The `noresidue` command |
+| `crates/noresidue-guests` | A small assembler and the built-in guests |
+| `crates/noresidue-bench` | Benchmarks and the report |
+| `targets/` | Start-up code and libc for C targets, and the stb_image example |
 | `tests/adversarial.rs` | Hostile guests against the core |
-| `docs/demo.tape` | Terminal demo: `vhs docs/demo.tape` |
+
+## Licence
+
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. `targets/stb_image/stb_image.h` is
+by Sean Barrett and others, and in the public domain.
