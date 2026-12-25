@@ -42,7 +42,7 @@ const SYS_REGS: [u16; 27] = [
 /// Restored only after the guest wrote a debug register: `MDCCINT_EL1`, then
 /// value and control of 16 breakpoints and 16 watchpoints. The framework accepts
 /// all of them, whatever the CPU implements.
-const DEBUG_REGS: [u16; 65] = {
+pub(crate) const DEBUG_REGS: [u16; 65] = {
     let mut regs = [ffi::HV_SYS_REG_MDCCINT_EL1; 65];
     let mut i = 0;
     while i < 64 {
@@ -54,6 +54,44 @@ const DEBUG_REGS: [u16; 65] = {
 
 /// `hv_reg_t` 0..=34: X0..X30, PC, FPCR, FPSR and CPSR.
 const CORE_REGS: usize = ffi::HV_REG_CPSR as usize + 1;
+
+/// One thing a restore does. With the `sabotage` feature a test can leave one
+/// out, to show that an audit notices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(not(feature = "sabotage"), allow(dead_code))]
+pub enum RestoreStep {
+    /// Copying back the last dirty page.
+    LastDirtyPage,
+    /// Noticing that the host wrote to a page.
+    HostWriteTracking,
+    InstructionCache,
+    WriteProtection,
+    TranslationFlush,
+    /// `hv_reg_t`
+    CoreRegister(u32),
+    SimdRegister(u32),
+    /// `hv_sys_reg_t`
+    SystemRegister(u16),
+    DebugRegisters,
+}
+
+#[cfg(feature = "sabotage")]
+impl RestoreStep {
+    pub fn all() -> Vec<Self> {
+        let mut steps = vec![
+            Self::LastDirtyPage,
+            Self::HostWriteTracking,
+            Self::InstructionCache,
+            Self::WriteProtection,
+            Self::TranslationFlush,
+            Self::DebugRegisters,
+        ];
+        steps.extend((0..CORE_REGS as u32).map(Self::CoreRegister));
+        steps.extend((0..32).map(Self::SimdRegister));
+        steps.extend(SYS_REGS.iter().chain(&ffi::HV_SYS_REG_PAC_KEYS).copied().map(Self::SystemRegister));
+        steps
+    }
+}
 
 struct CpuState {
     core: [u64; CORE_REGS],
@@ -90,22 +128,31 @@ impl CpuState {
         Ok(state)
     }
 
-    fn restore(&self, vcpu: &Vcpu, debug_dirty: bool) -> Result<(), VmError> {
+    fn restore(&self, vm: &Vm) -> Result<(), VmError> {
+        let vcpu = &vm.vcpu;
         for (reg, &value) in self.core.iter().enumerate() {
+            if vm.skips(RestoreStep::CoreRegister(reg as u32)) {
+                continue;
+            }
             vcpu.set_reg(reg as u32, value)?;
         }
-        for (&reg, &value) in SYS_REGS.iter().zip(&self.sys) {
+        let sys_regs = SYS_REGS.iter().zip(&self.sys);
+        let pac_keys = ffi::HV_SYS_REG_PAC_KEYS.iter().zip(&self.pac_keys);
+        for (&reg, &value) in sys_regs.chain(pac_keys) {
+            if vm.skips(RestoreStep::SystemRegister(reg)) {
+                continue;
+            }
             vcpu.set_sys_reg(reg, value)?;
         }
-        if debug_dirty {
+        if vm.debug_dirty && !vm.skips(RestoreStep::DebugRegisters) {
             for (&reg, &value) in DEBUG_REGS.iter().zip(&self.debug) {
                 vcpu.set_sys_reg(reg, value)?;
             }
         }
-        for (&reg, &value) in ffi::HV_SYS_REG_PAC_KEYS.iter().zip(&self.pac_keys) {
-            vcpu.set_sys_reg(reg, value)?;
-        }
         for (reg, &value) in self.simd.iter().enumerate() {
+            if vm.skips(RestoreStep::SimdRegister(reg as u32)) {
+                continue;
+            }
             vcpu.set_simd_reg(reg as u32, value)?;
         }
         Ok(())
@@ -113,7 +160,7 @@ impl CpuState {
 }
 
 pub(crate) struct Snapshot {
-    baseline_ram: Vec<u8>,
+    pub(crate) baseline_ram: Vec<u8>,
     cpu: CpuState,
 }
 
@@ -186,18 +233,6 @@ fn protect(ipa: u64, len: usize, flags: u64) -> Result<(), VmError> {
     hv("hv_vm_protect", unsafe { ffi::hv_vm_protect(ipa, len, flags) })
 }
 
-/// Drops the guest's cached stage-1 translations. Without this, a guest that
-/// enables its MMU can read through a mapping left by the previous run.
-///
-/// Taking a stage-2 permission away flushes the TLB for the whole VM, but
-/// `hv_vm_protect` does nothing when the permissions are already as requested.
-/// So this has to change something: page 0 loses and regains execute access.
-/// A restore that write-protects any page does not need it.
-fn flush_guest_tlb() -> Result<(), VmError> {
-    protect(RAM_BASE, PAGE_SIZE, ffi::HV_MEMORY_READ)?;
-    protect(RAM_BASE, PAGE_SIZE, READ_EXEC)
-}
-
 impl Vm {
     /// Captures RAM and vCPU state, then write-protects RAM so that later guest
     /// writes can be tracked. Replaces any earlier snapshot.
@@ -220,20 +255,29 @@ impl Vm {
     /// many there were.
     pub fn restore_snapshot(&mut self) -> Result<usize, VmError> {
         let snapshot = self.snapshot.as_ref().ok_or(VmError::NoSnapshot)?;
+        if self.skipped == Some(RestoreStep::LastDirtyPage) {
+            self.dirty.list.sort_unstable();
+            self.dirty.list.pop();
+        }
         for pages in self.dirty.extents() {
             let bytes = pages.start * PAGE_SIZE..pages.end * PAGE_SIZE;
-            self.ram.write(bytes.start, &snapshot.baseline_ram[bytes]);
+            if self.skipped == Some(RestoreStep::InstructionCache) {
+                self.ram.copy_from(bytes.start, &snapshot.baseline_ram[bytes]);
+            } else {
+                self.ram.write(bytes.start, &snapshot.baseline_ram[bytes]);
+            }
         }
         // A run of adjacent pages costs hardly more to protect than one page.
-        let mut protected_any = false;
         for pages in self.dirty.writable_extents() {
+            if self.skipped == Some(RestoreStep::WriteProtection) {
+                break;
+            }
             protect(page_ipa(pages.start), pages.len() * PAGE_SIZE, READ_EXEC)?;
-            protected_any = true;
         }
-        if !protected_any {
-            flush_guest_tlb()?;
+        if self.skipped != Some(RestoreStep::TranslationFlush) {
+            self.vcpu.flush_guest_tlb()?;
         }
-        snapshot.cpu.restore(&self.vcpu, self.debug_dirty)?;
+        snapshot.cpu.restore(self)?;
         Ok(self.finish_restore())
     }
 
@@ -249,12 +293,20 @@ impl Vm {
             self.ram.sync_icache(pages.start * PAGE_SIZE, pages.len() * PAGE_SIZE);
         }
         protect(RAM_BASE, self.ram.len(), READ_EXEC)?;
-        if self.dirty.writable_extents().next().is_none() {
-            flush_guest_tlb()?;
-        }
-        snapshot.cpu.restore(&self.vcpu, self.debug_dirty)?;
+        self.vcpu.flush_guest_tlb()?;
+        snapshot.cpu.restore(self)?;
         self.finish_restore();
         Ok(())
+    }
+
+    /// Leaves one step out of every later [`restore_snapshot`](Self::restore_snapshot).
+    #[cfg(feature = "sabotage")]
+    pub fn sabotage(&mut self, step: RestoreStep) {
+        self.skipped = Some(step);
+    }
+
+    fn skips(&self, step: RestoreStep) -> bool {
+        self.skipped == Some(step)
     }
 
     fn finish_restore(&mut self) -> usize {
@@ -276,7 +328,7 @@ impl Vm {
 
     /// Records that the host changed RAM behind stage-2 protection's back.
     pub(crate) fn note_host_write(&mut self, offset: usize, len: usize) {
-        if self.snapshot.is_some() && len > 0 {
+        if self.snapshot.is_some() && len > 0 && !self.skips(RestoreStep::HostWriteTracking) {
             for page in offset / PAGE_SIZE..=(offset + len - 1) / PAGE_SIZE {
                 self.dirty.mark(page);
             }

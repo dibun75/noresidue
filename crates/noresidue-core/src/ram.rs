@@ -54,8 +54,13 @@ impl GuestRam {
 
     /// Copies `src` in and makes it visible to guest instruction fetch.
     pub fn write(&mut self, offset: usize, src: &[u8]) {
-        self.bytes_mut()[offset..offset + src.len()].copy_from_slice(src);
+        self.copy_from(offset, src);
         self.sync_icache(offset, src.len());
+    }
+
+    /// Copies `src` in without instruction cache maintenance.
+    pub fn copy_from(&mut self, offset: usize, src: &[u8]) {
+        self.bytes_mut()[offset..offset + src.len()].copy_from_slice(src);
     }
 
     /// Overwrites all of RAM without instruction cache maintenance.

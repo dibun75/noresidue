@@ -788,6 +788,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "noresidue-audit"
+version = "0.1.0"
+dependencies = [
+ "noresidue-core",
+ "noresidue-guests",
+]
+
+[[package]]
 name = "noresidue-bench"
 version = "0.1.0"
 dependencies = [

@@ -10,6 +10,7 @@ rust-version = "1.88"
 publish = false
 
 [workspace.dependencies]
+noresidue-audit = { path = "crates/noresidue-audit" }
 noresidue-core = { path = "crates/noresidue-core" }
 noresidue-guests = { path = "crates/noresidue-guests" }
 

@@ -111,6 +111,7 @@ extern "C" {
     /// Takes a third argument in `q0`; call it through [`set_simd_fp_reg`].
     fn hv_vcpu_set_simd_fp_reg();
     pub fn hv_vcpu_set_trap_debug_reg_accesses(vcpu: HvVcpu, value: bool) -> HvReturn;
+    pub fn hv_vcpu_set_trap_debug_exceptions(vcpu: HvVcpu, value: bool) -> HvReturn;
     pub fn hv_vcpu_set_vtimer_mask(vcpu: HvVcpu, masked: bool) -> HvReturn;
 }
 

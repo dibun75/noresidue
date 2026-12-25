@@ -1,0 +1,16 @@
+[package]
+name = "noresidue-audit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Checks that a VM snapshot reset leaves nothing behind"
+
+[features]
+# The self-test: skips one restore step at a time and expects to be caught.
+sabotage = ["noresidue-core/sabotage"]
+
+[dependencies]
+noresidue-core.workspace = true
+noresidue-guests.workspace = true

@@ -1,9 +1,10 @@
 //! The VM: lifecycle, guest memory and register access, and the exit loop.
 
+use crate::coverage::Coverage;
 use crate::esr::{self, DataAbort, FaultStatus, Syndrome, TransferReg};
 use crate::ffi::{self, HvVcpuExit, Q};
 use crate::ram::GuestRam;
-use crate::snapshot::{DirtyPages, Snapshot, READ_WRITE_EXEC};
+use crate::snapshot::{DirtyPages, RestoreStep, Snapshot, READ_WRITE_EXEC};
 use crate::watchdog::Watchdog;
 use std::cell::Cell;
 use std::fmt;
@@ -12,6 +13,11 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 pub const PAGE_SIZE: usize = 16_384;
+/// One page that the guest can execute but not read or write. See
+/// [`Vcpu::flush_guest_tlb`].
+const FLUSH_IPA: u64 = 0x0800_0000;
+/// `tlbi vmalle1is`, `dsb ish`, `isb`, `hvc #0xf1`
+const FLUSH_CODE: [u32; 4] = [0xd508_831f, 0xd503_3b9f, 0xd503_3fdf, 0xd400_1e22];
 pub const UART_IPA: u64 = 0x0900_0000;
 pub const RAM_BASE: u64 = 0x4000_0000;
 pub const INPUT_IPA: u64 = 0x4010_0000;
@@ -163,13 +169,20 @@ impl Drop for ProcessSlot {
 /// `hv_vm_create` paired with `hv_vm_destroy`, plus the mapping of guest RAM.
 struct Stage2 {
     mapped: usize,
+    flush_page: GuestRam,
 }
 
 impl Stage2 {
     fn new(ram: &GuestRam) -> Result<Self, VmError> {
         // SAFETY: a null config selects the defaults.
         hv("hv_vm_create", unsafe { ffi::hv_vm_create(null_mut()) })?;
-        let mut stage2 = Self { mapped: 0 };
+        let mut stage2 = Self { mapped: 0, flush_page: GuestRam::new(PAGE_SIZE)? };
+        stage2.flush_page.write(0, FLUSH_CODE.map(u32::to_le_bytes).as_flattened());
+        // SAFETY: a page aligned page that `stage2` owns.
+        hv("hv_vm_map", unsafe {
+            let page = stage2.flush_page.as_ptr();
+            ffi::hv_vm_map(page, FLUSH_IPA, PAGE_SIZE, ffi::HV_MEMORY_EXEC)
+        })?;
         // SAFETY: `ram` is page aligned and, by `Vm`'s field order, outlives us.
         hv("hv_vm_map", unsafe {
             ffi::hv_vm_map(ram.as_ptr(), RAM_BASE, ram.len(), READ_WRITE_EXEC)
@@ -187,6 +200,8 @@ impl Drop for Stage2 {
                 let ret = ffi::hv_vm_unmap(RAM_BASE, self.mapped);
                 debug_assert_eq!(ret, ffi::HV_SUCCESS, "hv_vm_unmap");
             }
+            let ret = ffi::hv_vm_unmap(FLUSH_IPA, PAGE_SIZE);
+            debug_assert_eq!(ret, ffi::HV_SUCCESS, "hv_vm_unmap");
             let ret = ffi::hv_vm_destroy();
             debug_assert_eq!(ret, ffi::HV_SUCCESS, "hv_vm_destroy");
         }
@@ -196,7 +211,7 @@ impl Drop for Stage2 {
 /// A vCPU bound to the thread that created it. The raw pointer makes this type,
 /// and so `Vm`, `!Send`, which is what upholds the framework's thread rules.
 pub(crate) struct Vcpu {
-    id: ffi::HvVcpu,
+    pub(crate) id: ffi::HvVcpu,
     exit: *const HvVcpuExit,
 }
 
@@ -213,6 +228,28 @@ impl Vcpu {
     fn run(&self) -> Result<HvVcpuExit, VmError> {
         hv("hv_vcpu_run", unsafe { ffi::hv_vcpu_run(self.id) })?;
         Ok(unsafe { self.exit.read() })
+    }
+
+    /// Drops the guest's cached stage-1 translations. Without this, a guest that
+    /// enables its MMU can read through a mapping left by the previous run.
+    ///
+    /// The guest does it, because the framework has no call for it. Clobbers
+    /// `PC`, `CPSR` and `SCTLR_EL1`.
+    pub(crate) fn flush_guest_tlb(&self) -> Result<(), VmError> {
+        let mmu_off = self.sys_reg(ffi::HV_SYS_REG_SCTLR_EL1)? & !1;
+        self.set_sys_reg(ffi::HV_SYS_REG_SCTLR_EL1, mmu_off)?;
+        self.set_reg(ffi::HV_REG_CPSR, CPSR_EL1H_MASKED)?;
+        self.set_reg(ffi::HV_REG_PC, FLUSH_IPA)?;
+        let done = FLUSH_IPA + FLUSH_CODE.len() as u64 * 4;
+        // A late watchdog can end the first attempt.
+        for _ in 0..3 {
+            self.run()?;
+            if self.reg(ffi::HV_REG_PC)? == done {
+                return Ok(());
+            }
+        }
+        let (exit, pc) = (self.run()?, self.reg(ffi::HV_REG_PC)?);
+        Err(VmError::UnexpectedExit { reason: exit.reason, esr: exit.exception.syndrome, pc })
     }
 
     pub(crate) fn reg(&self, reg: u32) -> Result<u64, VmError> {
@@ -309,6 +346,9 @@ pub struct Vm {
     /// Whether the guest wrote a debug register since the last snapshot or
     /// restore. Most never do, and restoring them all is not free.
     pub(crate) debug_dirty: bool,
+    pub(crate) coverage: Coverage,
+    /// The restore step to leave out. Always `None` without the `sabotage` feature.
+    pub(crate) skipped: Option<RestoreStep>,
     pub(crate) telemetry: TelemetrySnapshot,
     serial: Vec<u8>,
     serial_cap: usize,
@@ -354,11 +394,19 @@ impl Vm {
         hv("hv_vcpu_set_vtimer_mask", unsafe {
             ffi::hv_vcpu_set_vtimer_mask(vcpu.id, true)
         })?;
+        // `DBGBCRn_EL1` reads as 0 until something writes it, and as 0x1e0 from
+        // then on. Without this a guest could tell whether an earlier run used
+        // a debug register, because the restore writes them all.
+        for reg in crate::snapshot::DEBUG_REGS {
+            vcpu.set_sys_reg(reg, vcpu.sys_reg(reg)?)?;
+        }
 
         Ok(Self {
             watchdog,
             debug_pairs: vcpu.debug_register_pairs()?,
             debug_dirty: false,
+            coverage: Coverage::default(),
+            skipped: None,
             vcpu,
             stage2,
             dirty: DirtyPages::new(ram_size / PAGE_SIZE),
@@ -392,7 +440,7 @@ impl Vm {
     }
 
     /// Translates a guest range to an offset into RAM.
-    fn ram_range(&self, ipa: u64, len: usize) -> Result<usize, VmError> {
+    pub(crate) fn ram_range(&self, ipa: u64, len: usize) -> Result<usize, VmError> {
         ipa.checked_sub(RAM_BASE)
             .map(|offset| offset as usize)
             .filter(|offset| offset.checked_add(len).is_some_and(|end| end <= self.ram.len()))
@@ -401,6 +449,13 @@ impl Vm {
 
     pub fn set_pc(&mut self, pc: u64) -> Result<(), VmError> {
         self.vcpu.set_reg(ffi::HV_REG_PC, pc)
+    }
+
+    /// Where the guest stopped: the faulting instruction, or the one after an
+    /// `HVC`. For an unhandled guest exception this is the vector that could not
+    /// be fetched; [`ExitReason::IllegalInstruction`] has the cause.
+    pub fn pc(&self) -> Result<u64, VmError> {
+        self.vcpu.reg(ffi::HV_REG_PC)
     }
 
     pub fn set_reg(&mut self, reg: u8, val: u64) -> Result<(), VmError> {
@@ -519,6 +574,10 @@ impl Vm {
                 self.telemetry.other_exits += 1;
                 let pc = self.vcpu.reg(ffi::HV_REG_PC)?;
                 Ok(Some(ExitReason::IllegalInstruction { esr, pc }))
+            }
+            Syndrome::Other { ec: 0x30..=0x35 | 0x3c } => {
+                self.telemetry.other_exits += 1;
+                self.on_debug_exception(esr)
             }
             Syndrome::Other { .. } => {
                 self.telemetry.other_exits += 1;

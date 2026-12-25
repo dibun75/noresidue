@@ -7,4 +7,8 @@ rust-version.workspace = true
 publish.workspace = true
 description = "Snapshot-and-reset microVMM on Apple's Hypervisor.framework"
 
+[features]
+# Lets a test skip one step of the restore, to show that an audit notices.
+sabotage = []
+
 [dependencies]
