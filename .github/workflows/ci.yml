@@ -10,8 +10,9 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - uses: actions/checkout@v5
+      # Pinned, because each new clippy adds lints that would fail old commits.
+      - run: rustup toolchain install 1.97.1 --profile minimal --component clippy && rustup default 1.97.1
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings -W clippy::undocumented_unsafe_blocks
       # Hosted runners are VMs without Hypervisor.framework, so tests that need
       # a guest are only built here. Run them on a Mac before a release.
