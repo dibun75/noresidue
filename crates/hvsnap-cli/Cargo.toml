@@ -1,0 +1,16 @@
+[package]
+name = "hvsnap-cli"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "hvsnap"
+path = "src/main.rs"
+
+[dependencies]
+hvsnap-core.workspace = true
+hvsnap-guests.workspace = true
+clap = { version = "4", features = ["derive"] }
+ratatui = "0.30"
+crossterm = "0.29"

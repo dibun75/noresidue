@@ -1,0 +1,9 @@
+[package]
+name = "hvsnap-bench"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+hvsnap-core.workspace = true
+hvsnap-guests.workspace = true

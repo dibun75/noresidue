@@ -1,0 +1,4 @@
+# Every binary cargo runs (run, test, bench) is ad-hoc signed with
+# com.apple.security.hypervisor first; hv_vm_create returns HV_DENIED otherwise.
+[target.aarch64-apple-darwin]
+runner = "scripts/hv-runner.sh"

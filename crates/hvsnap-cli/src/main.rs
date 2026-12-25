@@ -1,0 +1,166 @@
+//! `hvsnap`: run and fuzz bare-metal AArch64 payloads in a snapshotting microVM.
+
+mod fuzz;
+mod stats;
+mod tui;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use hvsnap_core::{ExitReason, RunLimits, Vm, VmConfig};
+use std::error::Error;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+#[derive(Parser)]
+#[command(name = "hvsnap", version, about = "Snapshot-and-reset microVM for Apple Silicon")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run one guest to completion and print what it did.
+    ///
+    /// Exits with 0 if the guest halted cleanly, 2 if it stopped any other way,
+    /// and 1 if the VM itself failed.
+    Run(RunArgs),
+    /// Fuzz the built-in parser target, restoring a snapshot between inputs.
+    Fuzz(FuzzArgs),
+}
+
+#[derive(Args)]
+struct RunArgs {
+    /// Built-in guest to run.
+    #[arg(value_enum, default_value_t = Payload::HelloUart, conflicts_with = "file")]
+    payload: Payload,
+    /// Run a raw AArch64 binary instead, loaded and entered at 0x40000000.
+    #[arg(long)]
+    file: Option<PathBuf>,
+    /// Pages dirtied by the two snapshot-dirty guests.
+    #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u32).range(0..=512))]
+    pages: u32,
+    /// Guest RAM in MiB.
+    #[arg(long, default_value_t = 16, value_parser = clap::value_parser!(u32).range(1..=4096))]
+    ram_mib: u32,
+    /// Stop the guest after this many milliseconds.
+    #[arg(long, default_value_t = 1_000)]
+    timeout_ms: u64,
+    /// Stop the guest after this many VM exits.
+    #[arg(long, default_value_t = 1_000_000)]
+    max_exits: u64,
+}
+
+#[derive(Args)]
+struct FuzzArgs {
+    /// Inputs to run.
+    #[arg(long, default_value_t = 10_000, value_parser = clap::value_parser!(u64).range(1..))]
+    iters: u64,
+    /// Seed for the mutator. The same seed generates the same inputs.
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
+    /// Show a live dashboard.
+    #[arg(long)]
+    tui: bool,
+    /// Treat an input as a hang after this many milliseconds.
+    #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..))]
+    timeout_ms: u64,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Payload {
+    HelloUart,
+    SnapshotDirtyStorm,
+    SnapshotDirtyScattered,
+    FuzzParserTarget,
+    AdversarialOobWrite,
+    AdversarialOobRead,
+    AdversarialIllegalInsn,
+    AdversarialInfiniteLoop,
+    AdversarialUartFlood,
+    AdversarialXzrMmioStore,
+    AdversarialSelfModifyingCode,
+}
+
+impl Payload {
+    fn code(self, pages: u32) -> Vec<u8> {
+        match self {
+            Self::HelloUart => hvsnap_guests::hello_uart(),
+            Self::SnapshotDirtyStorm => hvsnap_guests::snapshot_dirty_storm(pages),
+            Self::SnapshotDirtyScattered => hvsnap_guests::snapshot_dirty_scattered(pages),
+            Self::FuzzParserTarget => hvsnap_guests::fuzz_parser_target(),
+            Self::AdversarialOobWrite => hvsnap_guests::adversarial_oob_write(),
+            Self::AdversarialOobRead => hvsnap_guests::adversarial_oob_read(),
+            Self::AdversarialIllegalInsn => hvsnap_guests::adversarial_illegal_insn(),
+            Self::AdversarialInfiniteLoop => hvsnap_guests::adversarial_infinite_loop(),
+            Self::AdversarialUartFlood => hvsnap_guests::adversarial_uart_flood(),
+            Self::AdversarialXzrMmioStore => hvsnap_guests::adversarial_xzr_mmio_store(),
+            Self::AdversarialSelfModifyingCode => hvsnap_guests::adversarial_self_modifying_code(),
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let result = match Cli::parse().command {
+        Command::Run(args) => run(&args),
+        Command::Fuzz(args) => fuzz::command(&args),
+    };
+    result.unwrap_or_else(|err| {
+        eprintln!("hvsnap: {err}");
+        ExitCode::FAILURE
+    })
+}
+
+fn run(args: &RunArgs) -> Result<ExitCode, Box<dyn Error>> {
+    let code = match &args.file {
+        Some(path) => std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?,
+        None => args.payload.code(args.pages),
+    };
+    let ram_size = args.ram_mib as usize * 1024 * 1024;
+    let mut vm = Vm::new(VmConfig { ram_size, ..VmConfig::default() })?;
+    vm.load_binary(0, &code)?;
+    let limits = RunLimits {
+        max_exits: args.max_exits,
+        timeout: Duration::from_millis(args.timeout_ms),
+    };
+
+    let mut snapshots = 0;
+    let exit = loop {
+        match vm.run(limits)? {
+            // Each request restarts the limits, so a guest that only ever asks
+            // for snapshots has to be stopped here.
+            ExitReason::SnapshotRequested if snapshots < 1_000 => {
+                vm.take_snapshot()?;
+                snapshots += 1;
+            }
+            exit => break exit,
+        }
+    };
+
+    let t = vm.telemetry();
+    println!("exit:      {}", fuzz::describe(&exit));
+    println!("serial:    {:?}", String::from_utf8_lossy(vm.serial_output()));
+    if vm.serial_dropped() > 0 {
+        println!("           {} more bytes were dropped", vm.serial_dropped());
+    }
+    println!(
+        "vm exits:  {} ({} hvc, {} uart writes, {} dirty-page faults, {} other)",
+        t.total_exits, t.hvc_exits, t.mmio_uart_writes, t.dirty_page_faults, t.other_exits
+    );
+    println!("snapshots: {snapshots}");
+    Ok(match exit {
+        ExitReason::Halted { .. } => ExitCode::SUCCESS,
+        _ => ExitCode::from(2),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn arguments_are_consistent() {
+        Cli::command().debug_assert();
+    }
+}
