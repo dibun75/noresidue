@@ -23,6 +23,8 @@ const SERIAL_CAP: usize = 4096;
 pub struct Stats {
     pub execs: AtomicU64,
     pub unique_findings: AtomicU64,
+    /// Blocks reached.
+    pub covered: AtomicU64,
     pub outcomes: [AtomicU64; OUTCOMES.len()],
     pub reset: Histogram,
     pub hvc: AtomicU64,
@@ -42,6 +44,7 @@ impl Stats {
         Self {
             execs: AtomicU64::new(0),
             unique_findings: AtomicU64::new(0),
+            covered: AtomicU64::new(0),
             outcomes: [const { AtomicU64::new(0) }; OUTCOMES.len()],
             reset: Histogram::new(),
             hvc: AtomicU64::new(0),

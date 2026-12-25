@@ -2,14 +2,16 @@
 
 mod fuzz;
 mod stats;
+mod target;
 mod tui;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use noresidue_core::{ExitReason, RunLimits, Vm, VmConfig};
+use noresidue_core::{ExitReason, RunLimits, VmConfig};
 use std::error::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
+use target::Target;
 
 #[derive(Parser)]
 #[command(name = "noresidue", version, about = "Snapshot-and-reset microVM for Apple Silicon")]
@@ -25,7 +27,10 @@ enum Command {
     /// Exits with 0 if the guest halted cleanly, 2 if it stopped any other way,
     /// and 1 if the VM itself failed.
     Run(RunArgs),
-    /// Fuzz the built-in parser target, restoring a snapshot between inputs.
+    /// Fuzz a target, restoring a snapshot between inputs.
+    ///
+    /// Inputs that reach new code are kept and mutated further. Every crash is
+    /// run again in a new VM before it is reported.
     Fuzz(FuzzArgs),
 }
 
@@ -34,9 +39,14 @@ struct RunArgs {
     /// Built-in guest to run.
     #[arg(value_enum, default_value_t = Payload::HelloUart, conflicts_with = "file")]
     payload: Payload,
-    /// Run a raw AArch64 binary instead, loaded and entered at 0x40000000.
+    /// Run this AArch64 ELF or raw binary instead. Raw ones are loaded and entered
+    /// at 0x40000000.
     #[arg(long)]
     file: Option<PathBuf>,
+    /// Pass this file to the guest after its first snapshot request, the way
+    /// `fuzz` does. Reproduces a crash that `fuzz --save` wrote.
+    #[arg(long)]
+    input: Option<PathBuf>,
     /// Pages dirtied by the two snapshot-dirty guests.
     #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u32).range(0..=512))]
     pages: u32,
@@ -56,6 +66,18 @@ struct FuzzArgs {
     /// Inputs to run.
     #[arg(long, default_value_t = 10_000, value_parser = clap::value_parser!(u64).range(1..))]
     iters: u64,
+    /// AArch64 ELF or raw binary to fuzz instead of the built-in parser.
+    #[arg(long)]
+    target: Option<PathBuf>,
+    /// Directory of inputs to start from.
+    #[arg(long)]
+    corpus: Option<PathBuf>,
+    /// Directory to write the crashing inputs to.
+    #[arg(long)]
+    save: Option<PathBuf>,
+    /// Do not track which code the inputs reach.
+    #[arg(long)]
+    no_coverage: bool,
     /// Seed for the mutator. The same seed generates the same inputs.
     #[arg(long, default_value_t = 1)]
     seed: u64,
@@ -112,13 +134,13 @@ fn main() -> ExitCode {
 }
 
 fn run(args: &RunArgs) -> Result<ExitCode, Box<dyn Error>> {
-    let code = match &args.file {
-        Some(path) => std::fs::read(path).map_err(|err| format!("{}: {err}", path.display()))?,
-        None => args.payload.code(args.pages),
+    let target = match &args.file {
+        Some(path) => Target::read(path)?,
+        None => Target::raw(args.payload.code(args.pages)),
     };
+    let input = args.input.as_deref().map(std::fs::read).transpose()?;
     let ram_size = args.ram_mib as usize * 1024 * 1024;
-    let mut vm = Vm::new(VmConfig { ram_size, ..VmConfig::default() })?;
-    vm.load_binary(0, &code)?;
+    let mut vm = target.load(VmConfig { ram_size, ..VmConfig::default() })?;
     let limits = RunLimits {
         max_exits: args.max_exits,
         timeout: Duration::from_millis(args.timeout_ms),
@@ -131,6 +153,9 @@ fn run(args: &RunArgs) -> Result<ExitCode, Box<dyn Error>> {
             // for snapshots has to be stopped here.
             ExitReason::SnapshotRequested if snapshots < 1_000 => {
                 vm.take_snapshot()?;
+                if let (0, Some(input)) = (snapshots, &input) {
+                    fuzz::inject(&mut vm, input)?;
+                }
                 snapshots += 1;
             }
             exit => break exit,
@@ -139,6 +164,7 @@ fn run(args: &RunArgs) -> Result<ExitCode, Box<dyn Error>> {
 
     let t = vm.telemetry();
     println!("exit:      {}", fuzz::describe(&exit));
+    println!("pc:        {:#x}", vm.pc()?);
     println!("serial:    {:?}", String::from_utf8_lossy(vm.serial_output()));
     if vm.serial_dropped() > 0 {
         println!("           {} more bytes were dropped", vm.serial_dropped());

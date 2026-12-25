@@ -451,6 +451,11 @@ impl Vm {
         self.vcpu.set_reg(ffi::HV_REG_PC, pc)
     }
 
+    /// The first address after guest RAM.
+    pub fn ram_end(&self) -> u64 {
+        RAM_BASE + self.ram.len() as u64
+    }
+
     /// Where the guest stopped: the faulting instruction, or the one after an
     /// `HVC`. For an unhandled guest exception this is the vector that could not
     /// be fetched; [`ExitReason::IllegalInstruction`] has the cause.
