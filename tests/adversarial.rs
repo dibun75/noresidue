@@ -1178,16 +1178,27 @@ fn no_system_register_survives_a_restore() {
         if op0 == 3 && (crn == 11 || crn == 15) {
             continue;
         }
+        // Bits of the physical core, which change when macOS moves the thread, and
+        // which no guest can set (FINDINGS 14).
+        let of_the_core = match (op0, op1, crn, crm, op2) {
+            (2, 0, 0, 2, 2) | (2, 3, 0, 1, 0) => 3 << 29, // MDSCR_EL1, MDCCSR_EL0
+            (3, 1, 0, 0, 0) => u64::MAX,                  // CCSIDR_EL1
+            _ => 0,
+        };
+        let read = |start: &mut dyn FnMut(&[u8], Option<u64>) -> ExitReason, code: &[u8]| match start(code, None) {
+            ExitReason::Halted { code } => Ok(code & !of_the_core),
+            other => Err(other),
+        };
         let code = template(SysReg::new(op0, op1, crn, crm, op2));
-        let ExitReason::Halted { code: before } = start(&code, None) else { continue };
-        if start(&code, None) != halted(before) {
+        let Ok(before) = read(&mut start, &code) else { continue };
+        if read(&mut start, &code) != Ok(before) {
             continue; // A counter.
         }
         let mut accepted = false;
         for flip in [1, 2, 0x5555_5555_5555_5555, 0xaaaa_aaaa_aaaa_aaaa, u64::MAX] {
             accepted |= matches!(start(&code, Some(before ^ flip)), ExitReason::Halted { .. });
-            let after = start(&code, None);
-            if after != halted(before) {
+            let after = read(&mut start, &code);
+            if after != Ok(before) {
                 leaks.push(format!("S{op0}_{op1}_C{crn}_C{crm}_{op2}: {before:#x}, then {after:x?}"));
                 break;
             }
