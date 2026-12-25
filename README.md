@@ -1,18 +1,18 @@
-# hvsnap
+# noresidue
 
-hvsnap runs bare-metal ARM64 code in a single-vCPU EL1 guest on Apple Silicon, using
+noresidue runs bare-metal ARM64 code in a single-vCPU EL1 guest on Apple Silicon, using
 Hypervisor.framework through hand-written FFI. It takes a snapshot of RAM and registers, tracks the
 16 KiB pages the guest writes with stage-2 write protection, and resets the guest by restoring only
 those pages.
 
-![hvsnap --help, then a 150,000-input fuzz run in the dashboard](docs/demo.gif)
+![noresidue --help, then a 150,000-input fuzz run in the dashboard](docs/demo.gif)
 
 ```
  host process (EL0)                                  guest (EL1)
 ┌──────────────────────────────────────┐           ┌───────────────────────────────┐
-│ hvsnap-cli   hvsnap-bench            │           │ payload: code, stack, data    │
+│ noresidue-cli   noresidue-bench            │           │ payload: code, stack, data    │
 │      └──────────┬─┘                  │           │                               │
-│            hvsnap-core               │  hv_vcpu  │ RAM   0x4000_0000  16 MiB     │
+│            noresidue-core               │  hv_vcpu  │ RAM   0x4000_0000  16 MiB     │
 │  Vm::run ── exit decoding ───────────┼── _run ──▶│       0x4010_0000  fuzz input │
 │  watchdog thread ── hv_vcpus_exit    │           │                               │
 │                                      │◀─ exits ──┤ HVC #1 halt  #2 snap  #3 panic│
@@ -40,16 +40,16 @@ an M1 with macOS 27.3. The cargo runner signs each binary with the hypervisor en
 ```sh
 cargo test --workspace -- --test-threads=1    # one VM per process, so never in parallel
 
-cargo run --release -p hvsnap-cli -- run hello-uart
-cargo run --release -p hvsnap-cli -- run --help         # the other built-in guests, or --file
-cargo run --release -p hvsnap-cli -- fuzz --tui         # q quits
-cargo run --release -p hvsnap-bench                     # rewrites benches/results/
+cargo run --release -p noresidue-cli -- run hello-uart
+cargo run --release -p noresidue-cli -- run --help         # the other built-in guests, or --file
+cargo run --release -p noresidue-cli -- fuzz --tui         # q quits
+cargo run --release -p noresidue-bench                     # rewrites benches/results/
 ```
 
-To call `hvsnap run` and `hvsnap fuzz --tui` directly, sign the binary once after each build:
+To call `noresidue run` and `noresidue fuzz --tui` directly, sign the binary once after each build:
 
 ```sh
-cargo build --release && sh scripts/hv-runner.sh target/release/hvsnap --version
+cargo build --release && sh scripts/hv-runner.sh target/release/noresidue --version
 export PATH="$PWD/target/release:$PATH"
 ```
 
@@ -107,7 +107,7 @@ Charts and percentiles: [benches/results/report.html](benches/results/report.htm
 
 **Between the guest and the host:** stage-2 translation. The guest reaches its own RAM and nothing
 else. Unmapped accesses, `SMC` and trapped system registers end the run. Hypervisor.framework and the
-kernel are trusted, and hvsnap does not sandbox its own process.
+kernel are trusted, and noresidue does not sandbox its own process.
 
 **Between runs:** a restore resets RAM, general, SIMD and system registers, pointer authentication
 keys, stage-1 translations and pending cancels.
@@ -115,7 +115,7 @@ keys, stage-1 translations and pending cancels.
 **Debug registers (`DBGB*`, `DBGW*`, `MDSCR_EL1`, `MDCCINT_EL1`):** isolated and tested. On macOS a
 guest can use hardware breakpoints and watchpoints by default. All but `MDSCR_EL1` used to survive a
 restore, so a breakpoint set in one run could fire in the next. Accesses are now trapped and
-performed by hvsnap, and a restore resets the registers if the guest wrote one. The debug registers
+performed by noresidue, and a restore resets the registers if the guest wrote one. The debug registers
 that cannot be reset (OS lock, claim tags, debug channel) are refused (finding 10).
 
 A test writes every architected system register the guest can access and checks that none survives.
@@ -127,9 +127,9 @@ and cache or branch predictor side channels. None of these was tested as an atta
 
 | Path | Contents |
 |---|---|
-| `crates/hvsnap-core` | VM, exit decoding, dirty tracking, snapshots. No dependencies |
-| `crates/hvsnap-guests` | A small assembler and the guest payloads |
-| `crates/hvsnap-bench` | Benchmarks and the report |
-| `crates/hvsnap-cli` | The `hvsnap` command |
+| `crates/noresidue-core` | VM, exit decoding, dirty tracking, snapshots. No dependencies |
+| `crates/noresidue-guests` | A small assembler and the guest payloads |
+| `crates/noresidue-bench` | Benchmarks and the report |
+| `crates/noresidue-cli` | The `noresidue` command |
 | `tests/adversarial.rs` | Hostile guests against the core |
 | `docs/demo.tape` | Terminal demo: `vhs docs/demo.tape` |

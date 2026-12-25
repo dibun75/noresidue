@@ -1,0 +1,17 @@
+[package]
+name = "noresidue-guests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+noresidue-core.workspace = true
+
+# The adversarial suite lives at the workspace root; it is built as part of this crate.
+[[test]]
+name = "adversarial"
+path = "../../tests/adversarial.rs"

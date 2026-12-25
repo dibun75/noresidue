@@ -563,36 +563,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
-name = "hvsnap-bench"
-version = "0.1.0"
-dependencies = [
- "hvsnap-core",
- "hvsnap-guests",
-]
-
-[[package]]
-name = "hvsnap-cli"
-version = "0.1.0"
-dependencies = [
- "clap",
- "crossterm",
- "hvsnap-core",
- "hvsnap-guests",
- "ratatui",
-]
-
-[[package]]
-name = "hvsnap-core"
-version = "0.1.0"
-
-[[package]]
-name = "hvsnap-guests"
-version = "0.1.0"
-dependencies = [
- "hvsnap-core",
-]
-
-[[package]]
 name = "ident_case"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -815,6 +785,36 @@ checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
 dependencies = [
  "memchr",
  "minimal-lexical",
+]
+
+[[package]]
+name = "noresidue-bench"
+version = "0.1.0"
+dependencies = [
+ "noresidue-core",
+ "noresidue-guests",
+]
+
+[[package]]
+name = "noresidue-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "crossterm",
+ "noresidue-core",
+ "noresidue-guests",
+ "ratatui",
+]
+
+[[package]]
+name = "noresidue-core"
+version = "0.1.0"
+
+[[package]]
+name = "noresidue-guests"
+version = "0.1.0"
+dependencies = [
+ "noresidue-core",
 ]
 
 [[package]]

@@ -21,23 +21,23 @@ translation fault. Whether the *host* touched the page makes no difference.
 **Fix.** Inside RAM, a translation fault on a write also marks the page dirty
 (`handle_data_abort` in `vm.rs`).
 
-    cargo test -p hvsnap-core first_store_is_tracked -- --test-threads=1
+    cargo test -p noresidue-core first_store_is_tracked -- --test-threads=1
 
 ## 2. Undefined instructions never reach the host as `EC = 0x00`
 
 An UNDEFINED instruction at EL1 is taken to the guest's own `VBAR_EL1 + 0x200`, not to EL2.
-hvsnap points `VBAR_EL1` at the unmapped guard region, so the vector fetch raises an instruction
+noresidue points `VBAR_EL1` at the unmapped guard region, so the vector fetch raises an instruction
 abort. It then reports the original cause from `ESR_EL1` and `ELR_EL1`. `BRK` and alignment
 faults arrive the same way, so `IllegalInstruction` carries them too, and its `esr` says which.
 `SMC` does exit directly (`EC = 0x17`), with PC still on the instruction.
 
-    cargo test -p hvsnap-core illegal_instructions -- --test-threads=1
+    cargo test -p noresidue-core illegal_instructions -- --test-threads=1
 
 ## 3. After `HVC`, PC already points at the next instruction
 
 Adding 4 would skip an instruction. Data aborts and `WFI` leave PC on the instruction itself.
 
-    cargo test -p hvsnap-core uart_and_hypercalls -- --test-threads=1
+    cargo test -p noresidue-core uart_and_hypercalls -- --test-threads=1
 
 ## 4. Restored code needs instruction cache maintenance
 
@@ -46,7 +46,7 @@ Adding 4 would skip an instruction. Data aborts and `WFI` leave PC on the instru
 after a restore that had put every RAM byte back (wrong result on run 2 of 1,000). Comparing RAM
 cannot detect this. To reproduce, remove the call in `ram.rs` and run:
 
-    cargo test -p hvsnap-core restored_code -- --test-threads=1
+    cargo test -p noresidue-core restored_code -- --test-threads=1
 
 ## 5. `hv_vcpus_exit` is sticky
 
@@ -55,7 +55,7 @@ A cancel that arrives while the vCPU is stopped makes the *next* `hv_vcpu_run` r
 would therefore time out the following, innocent run. `Vm::run` ignores a cancel unless the
 watchdog fired during that same run.
 
-    cargo test -p hvsnap-core a_late_watchdog -- --test-threads=1
+    cargo test -p noresidue-core a_late_watchdog -- --test-threads=1
 
 ## 6. Stage-1 translations leaked from one run to the next
 
@@ -73,14 +73,14 @@ protected page does not help: `hv_vm_protect` is a no-op when the permissions do
 from page 0 and gives it back. This adds about 1 us to a restore in which the guest wrote nothing.
 `hv_vcpu_invalidate_tlb` also worked at a similar cost, but needs macOS 27.
 
-    cargo test -p hvsnap-guests --test adversarial stage1_translations -- --test-threads=1
+    cargo test -p noresidue-guests --test adversarial stage1_translations -- --test-threads=1
 
 ## 7. Unaligned accesses fault while the guest's MMU is off
 
 They arrive as `IllegalInstruction` with `esr` `0x96000021` (load) or `0x96000061` (store), as in
 finding 2, because all memory is then Device memory.
 
-    cargo test -p hvsnap-guests --test adversarial illegal_instructions -- --test-threads=1
+    cargo test -p noresidue-guests --test adversarial illegal_instructions -- --test-threads=1
 
 ## 8. Merging adjacent dirty pages moved the crossover to the end of RAM
 
@@ -119,14 +119,14 @@ page first assumed: instruction cache maintenance is now the largest part. These
 from temporary instrumentation that is not in the tree. The host was busier
 for those (load average 5 to 7).
 
-    cargo run --release -p hvsnap-bench
+    cargo run --release -p noresidue-bench
 
 ## 9. The watchdog fires 1 to 2 ms late
 
 Across several batches of 200 runs, median lateness was 1.05 to 1.59 ms and the worst 4.3 ms. A hanging input
 therefore costs its timeout plus 1 to 2 ms.
 
-    cargo test -p hvsnap-guests --test adversarial watchdog_latency -- --test-threads=1 --nocapture
+    cargo test -p noresidue-guests --test adversarial watchdog_latency -- --test-threads=1 --nocapture
 
 ## 10. Debug registers leaked from one run to the next
 
@@ -152,8 +152,8 @@ after a debug write about 2 us more. Resetting them every time would cost every 
 registers the framework has no name for, such as the claim tags and `DBGDTR_EL0`, also kept their
 values. They are now `IllegalInstruction`.
 
-    cargo test -p hvsnap-guests --test adversarial debug_registers -- --test-threads=1
-    cargo test -p hvsnap-guests --test adversarial breakpoints_and -- --test-threads=1
+    cargo test -p noresidue-guests --test adversarial debug_registers -- --test-threads=1
+    cargo test -p noresidue-guests --test adversarial breakpoints_and -- --test-threads=1
 
 ## 11. `CSSELR_EL1` and `ACTLR_EL1` leaked too
 
@@ -164,7 +164,7 @@ access and reading it back after a restore. Besides the debug registers, two kep
 **Fix.** Both are in the restored set. The sweep is now a test. On the code before findings 10 and 11
 it lists 27 leaking registers; now it finds 66 writable ones and none leaks.
 
-    cargo test -p hvsnap-guests --test adversarial no_system_register -- --test-threads=1 --nocapture
+    cargo test -p noresidue-guests --test adversarial no_system_register -- --test-threads=1 --nocapture
 
 ## 12. Scattered dirty pages make `hv_vm_protect` quadratic, in Apple's userspace code
 
@@ -205,7 +205,7 @@ moves up to N elements each time, hence the square.
   on it would beat the dirty-page restore somewhere between 1,024 and 1,984 scattered pages. Not
   used, because the baseline is defined as one bulk protect call, and correctness was not tested.
 
-    cargo run --release -p hvsnap-bench --example protect_cost
+    cargo run --release -p noresidue-bench --example protect_cost
 
 ## Security and isolation
 
@@ -225,7 +225,7 @@ What is **not** covered:
 - **Time.** The guest can read the running virtual counter, so runs can tell the time apart.
 - **Microarchitectural state** (caches, branch predictors). Nothing flushes it for this purpose, and
   side channels were not tested.
-- **Hypervisor.framework and the kernel** are trusted. hvsnap adds no sandbox around its own process.
+- **Hypervisor.framework and the kernel** are trusted. noresidue adds no sandbox around its own process.
 
 ## Design notes
 

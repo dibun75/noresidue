@@ -1,12 +1,12 @@
-# hvsnap benchmarks
+# noresidue benchmarks
 
-The benchmark program lives in `crates/hvsnap-bench`.
+The benchmark program lives in `crates/noresidue-bench`.
 
 ## Running
 
 From the workspace root:
 
-    cargo run --release -p hvsnap-bench
+    cargo run --release -p noresidue-bench
 
 The cargo runner signs the binary with the hypervisor entitlement. A debug build
 refuses to run. A run takes one to two minutes.
@@ -20,7 +20,7 @@ power source and the load average at start so a bad run can be recognised.
 | Where | What |
 |---|---|
 | stdout | Markdown tables and method notes |
-| `benches/results/hvsnap-bench.csv` | every sample, one row each |
+| `benches/results/noresidue-bench.csv` | every sample, one row each |
 | `benches/results/report.html` | static report with charts; no scripts, nothing fetched |
 
 Each run overwrites both files. Paths are resolved from the workspace root, not
@@ -53,13 +53,13 @@ exit.
 
 | Variant | Includes |
 |---|---|
-| HVC, one per `run()` | guest exit and entry, syndrome decode, watchdog arm and disarm. The immediate is one hvsnap does not define, so no register is read. |
+| HVC, one per `run()` | guest exit and entry, syndrome decode, watchdog arm and disarm. The immediate is one noresidue does not define, so no register is read. |
 | UART store, one per `run()` | the same, plus MMIO emulation: decode the abort, read the source register, store the byte, read and advance PC |
 | UART store, looping in `run()` | MMIO emulation without per-exit arm and disarm: one `run()` covers a batch, and each sample is the batch mean |
 
 Compare the first two to see what UART emulation adds over a bare exit, and the
 last two to see what a `run()` call adds. These are the costs as a user of
-`hvsnap-core` pays them, not the bare hardware trap: each includes the
+`noresidue-core` pays them, not the bare hardware trap: each includes the
 framework's own work and the two-instruction guest loop.
 
 ### Restore
@@ -111,7 +111,7 @@ is real but says little about a working guest.
 ### Fuzzing
 
 Each iteration: `restore_snapshot`, write the input, set `x0` and `x1`, `run()`.
-The target is the parser from `hvsnap-guests`, which has planted bugs including
+The target is the parser from `noresidue-guests`, which has planted bugs including
 an endless loop. Inputs are byte-level mutations of one seed from a fixed-seed
 generator, made before the clock starts, with no coverage feedback.
 

@@ -1,8 +1,8 @@
-//! Hostile guests against `hvsnap-core`. Run with `--test-threads=1`.
+//! Hostile guests against `noresidue-core`. Run with `--test-threads=1`.
 
-use hvsnap_core::*;
-use hvsnap_guests::asm::{Asm, Cond, Size, SysReg, SP, XZR};
-use hvsnap_guests::*;
+use noresidue_core::*;
+use noresidue_guests::asm::{Asm, Cond, Size, SysReg, SP, XZR};
+use noresidue_guests::*;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 

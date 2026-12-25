@@ -1,0 +1,18 @@
+[package]
+name = "noresidue-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "noresidue"
+path = "src/main.rs"
+
+[dependencies]
+noresidue-core.workspace = true
+noresidue-guests.workspace = true
+clap = { version = "4", features = ["derive"] }
+ratatui = "0.30"
+crossterm = "0.29"

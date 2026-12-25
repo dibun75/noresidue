@@ -1,4 +1,4 @@
-# hvsnap — Technical Specification & Module Contract
+# noresidue — Technical Specification & Module Contract
 
 This describes the implementation as verified on an Apple M1 with macOS 27.3. The specification it
 was built from is kept unchanged in [ADR-001](docs/ADR-001-initial-spec.md). Where hardware behaved
@@ -6,7 +6,7 @@ differently, the text here follows the hardware and cites [FINDINGS.md](FINDINGS
 and so on.
 
 ## 1. Mission & Scope
-`hvsnap` is a minimal, auditable ARM64 snapshot-and-reset microVMM for Apple Silicon built
+`noresidue` is a minimal, auditable ARM64 snapshot-and-reset microVMM for Apple Silicon built
 directly on Apple's `Hypervisor.framework` (`hv_vm_*` / `hv_vcpu_*`).
 
 Core engineering thesis: execute untrusted bare-metal ARM64 payloads inside hardware-isolated
@@ -131,7 +131,7 @@ register the guest can access and checks that a restore undoes it.
 - `Vm` is `!Send`. `Vm::new` waits while another thread owns a VM, and returns
   `VmError::AlreadyActive` if this thread does.
 
-## 7. Pinned Public API (`crates/hvsnap-core`)
+## 7. Pinned Public API (`crates/noresidue-core`)
 The other crates depend on these exact public types and methods:
 
 ```rust
@@ -200,7 +200,7 @@ impl Vm {
 undefined instructions.
 
 ## 8. File Ownership Rules (Parallel Streams)
-- **Stream 1:** `crates/hvsnap-core/**`, `crates/hvsnap-cli/**`
-- **Stream 2:** `crates/hvsnap-guests/**`, `tests/**`, appends findings to `FINDINGS.md`
-- **Stream 3:** `crates/hvsnap-bench/**`, `benches/**`
+- **Stream 1:** `crates/noresidue-core/**`, `crates/noresidue-cli/**`
+- **Stream 2:** `crates/noresidue-guests/**`, `tests/**`, appends findings to `FINDINGS.md`
+- **Stream 3:** `crates/noresidue-bench/**`, `benches/**`
 - Shared: `README.md`, `docs/**`. `docs/ADR-001-initial-spec.md` is a record and is never edited.
