@@ -809,6 +809,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "crossterm",
+ "noresidue-audit",
  "noresidue-core",
  "noresidue-guests",
  "ratatui",

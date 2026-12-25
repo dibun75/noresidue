@@ -10,6 +10,12 @@ use std::fmt;
 pub struct Register(u16);
 
 impl Register {
+    /// From an `hv_sys_reg_t`.
+    #[cfg(feature = "sabotage")]
+    pub(crate) fn from_encoding(encoding: u16) -> Self {
+        Self(encoding & 0x7fff)
+    }
+
     fn fields(self) -> (u32, u32, u32, u32, u32) {
         let e = u32::from(self.0);
         (2 + (e >> 14 & 1), e >> 11 & 7, e >> 7 & 15, e >> 3 & 15, e & 7)
@@ -53,6 +59,7 @@ pub fn name(register: Register) -> Option<String> {
         }
         (2, 0, 0, 2, 0) => "MDCCINT_EL1",
         (2, 0, 0, 2, 2) => "MDSCR_EL1",
+        (2, 3, 0, 1, 0) => "MDCCSR_EL0",
         (3, 0, 1, 0, 0) => "SCTLR_EL1",
         (3, 0, 1, 0, 1) => "ACTLR_EL1",
         (3, 0, 1, 0, 2) => "CPACR_EL1",
@@ -95,14 +102,17 @@ pub fn name(register: Register) -> Option<String> {
     Some(fixed.into())
 }
 
-/// The bits that say something about the physical core and not about the VM.
-/// They change when the host moves the thread, and a guest cannot set them.
+/// The bits that say something about the physical machine and not about the VM:
+/// time, and what differs between cores. A guest cannot set them.
 pub(crate) fn host_owned(register: Register) -> u64 {
     match register.fields() {
         // CCSIDR_EL1: the cache sizes of performance and efficiency cores differ.
         (3, 1, 0, 0, 0) => u64::MAX,
-        // MDSCR_EL1.{TXfull, RXfull}: the core's debug communication channel.
-        (2, 0, 0, 2, 2) => 3 << 29,
+        // CNT{P,V}CT{,SS}_EL0 and the timers' CNT{P,V}_TVAL_EL0.
+        (3, 3, 14, 0, 1 | 2 | 5 | 6) | (3, 3, 14, 2 | 3, 0) => u64::MAX,
+        // {TXfull, RXfull} in MDSCR_EL1 and MDCCSR_EL0: the core's debug
+        // communication channel.
+        (2, 0, 0, 2, 2) | (2, 3, 0, 1, 0) => 3 << 29,
         _ => 0,
     }
 }
@@ -139,6 +149,9 @@ pub(crate) fn survey<S: Subject>(create: &mut impl FnMut() -> Result<S>) -> Resu
     for register in (0..1 << 15).map(Register) {
         let (op0, _, crn, ..) = register.fields();
         if op0 == 3 && (crn == 11 || crn == 15) {
+            continue;
+        }
+        if host_owned(register) == u64::MAX {
             continue;
         }
         let Some(value) = access(&mut vm, register, None)?.0 else { continue };

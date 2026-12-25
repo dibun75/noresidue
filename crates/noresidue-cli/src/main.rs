@@ -1,5 +1,6 @@
 //! `noresidue`: run and fuzz bare-metal AArch64 payloads in a snapshotting microVM.
 
+mod audit;
 mod fuzz;
 mod stats;
 mod target;
@@ -32,6 +33,27 @@ enum Command {
     /// Inputs that reach new code are kept and mutated further. Every crash is
     /// run again in a new VM before it is reported.
     Fuzz(FuzzArgs),
+    /// Check that a reset leaves nothing behind on this Mac.
+    ///
+    /// Runs random programs, resets, and compares everything the next run can see
+    /// with a VM in which nothing else ran. Exits with 2 if anything differs.
+    Audit(AuditArgs),
+}
+
+#[derive(Args)]
+struct AuditArgs {
+    /// Random programs to run.
+    #[arg(long, default_value_t = 10_000, value_parser = clap::value_parser!(u64).range(1..))]
+    trials: u64,
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
+    /// Also write the result to this file, as Markdown.
+    #[arg(long)]
+    report: Option<PathBuf>,
+    /// Audit the audit: leave out each step of the reset in turn, and check that
+    /// it is noticed. Needs a build with `--features self-test`.
+    #[arg(long)]
+    self_test: bool,
 }
 
 #[derive(Args)]
@@ -126,6 +148,7 @@ fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Run(args) => run(&args),
         Command::Fuzz(args) => fuzz::command(&args),
+        Command::Audit(args) => audit::command(&args),
     };
     result.unwrap_or_else(|err| {
         eprintln!("noresidue: {err}");

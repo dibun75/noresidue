@@ -10,7 +10,11 @@ publish.workspace = true
 name = "noresidue"
 path = "src/main.rs"
 
+[features]
+self-test = ["noresidue-audit/sabotage"]
+
 [dependencies]
+noresidue-audit.workspace = true
 noresidue-core.workspace = true
 noresidue-guests.workspace = true
 clap = { version = "4", features = ["derive"] }

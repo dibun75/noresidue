@@ -209,6 +209,59 @@ fn shrink<S: Subject>(
     Ok(Residue { trial: trial_number, program, differences, reproduced })
 }
 
+/// What an audit says about a reset with one step missing.
+#[cfg(feature = "sabotage")]
+#[derive(Debug)]
+pub enum Outcome {
+    Caught(Residue),
+    Missed,
+    /// The step restores a register that no guest can change on this CPU.
+    Unobservable,
+}
+
+/// Audits a [`Vm`](noresidue_core::Vm) once for each step of its restore, with
+/// that step left out. An audit that finds nothing means little if it would not
+/// have found this.
+#[cfg(feature = "sabotage")]
+pub fn self_test(
+    survey: &Survey,
+    mut create: impl FnMut() -> Result<noresidue_core::Vm>,
+) -> Result<Vec<(String, Outcome)>> {
+    use noresidue_core::RestoreStep;
+    const SP_EL1: u16 = 0xe208;
+    let options = Options { trials: 5_000, max_residues: 1, ..Options::default() };
+    let mut outcomes = Vec::new();
+    for step in RestoreStep::all() {
+        // SP_EL1 has no encoding that works at EL1, but an operation of its own.
+        let outcome = match step {
+            RestoreStep::SystemRegister(r) if r != SP_EL1 && !survey.can_write(r) => {
+                Outcome::Unobservable
+            }
+            _ => {
+                let report = audit_with(survey, options, || {
+                    let mut vm = create()?;
+                    vm.sabotage(step);
+                    Ok(vm)
+                })?;
+                report.residues.into_iter().next().map_or(Outcome::Missed, Outcome::Caught)
+            }
+        };
+        let name = match step {
+            RestoreStep::SystemRegister(SP_EL1) => "SP_EL1".into(),
+            RestoreStep::SystemRegister(r) => Register::from_encoding(r).to_string(),
+            RestoreStep::CoreRegister(n @ 0..=30) => format!("X{n}"),
+            RestoreStep::CoreRegister(31) => "PC".into(),
+            RestoreStep::CoreRegister(32) => "FPCR".into(),
+            RestoreStep::CoreRegister(33) => "FPSR".into(),
+            RestoreStep::CoreRegister(_) => "CPSR".into(),
+            RestoreStep::SimdRegister(n) => format!("Q{n}"),
+            other => format!("{other:?}"),
+        };
+        outcomes.push((name, outcome));
+    }
+    Ok(outcomes)
+}
+
 /// SplitMix64.
 pub(crate) struct Rng(pub u64);
 

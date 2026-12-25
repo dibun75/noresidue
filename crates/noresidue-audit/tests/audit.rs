@@ -19,30 +19,12 @@ fn the_restore_leaves_no_residue() {
 #[cfg(feature = "sabotage")]
 #[test]
 fn every_skipped_restore_step_is_caught() {
-    use noresidue_core::RestoreStep;
-    let survey = survey(vm).unwrap();
-    let mut missed = Vec::new();
-    for step in RestoreStep::all() {
-        // Nothing to catch: on an M1 these are AMAIR_EL1 and AFSR0_EL1. SP_EL1
-        // has no encoding at EL1, but there is a separate operation for it.
-        if matches!(step, RestoreStep::SystemRegister(r) if r != 0xe208 && !survey.can_write(r)) {
-            println!("{step:x?}: a guest cannot change it on this CPU");
-            continue;
-        }
-        let options = Options { trials: 5_000, max_residues: 1, ..Options::default() };
-        let broken = || {
-            let mut vm = vm()?;
-            vm.sabotage(step);
-            Ok(vm)
-        };
-        let report = audit_with(&survey, options, broken).unwrap();
-        match report.residues.first() {
-            None => missed.push(step),
-            Some(r) => println!(
-                "{step:x?}: trial {}, {} ({})", r.trial,
-                r.program.iter().map(|o| o.to_string()).collect::<Vec<_>>().join("; "),
-                r.differences.iter().take(2).map(|d| d.what.clone()).collect::<Vec<_>>().join(", ")),
-        }
-    }
-    assert!(missed.is_empty(), "not caught: {missed:x?}");
+    use noresidue_audit::{self_test, Outcome};
+    let outcomes = self_test(&survey(vm).unwrap(), vm).unwrap();
+    let named = |wanted: fn(&Outcome) -> bool| -> Vec<&str> {
+        outcomes.iter().filter(|(_, o)| wanted(o)).map(|(name, _)| name.as_str()).collect()
+    };
+    assert_eq!(named(|o| matches!(o, Outcome::Missed)), [""; 0]);
+    // On an M1 these are AMAIR_EL1 and AFSR0_EL1.
+    assert!(named(|o| matches!(o, Outcome::Unobservable)).len() <= 4);
 }

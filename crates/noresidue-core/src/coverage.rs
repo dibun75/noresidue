@@ -7,7 +7,7 @@
 
 use crate::ffi;
 use crate::vm::{hv, ExitReason, Vm, VmError};
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap};
 
 /// `BRK #0xc07e`
 const BREAKPOINT: u32 = 0xd420_0000 | 0xc07e << 5;
@@ -28,19 +28,21 @@ impl Vm {
     /// any set is active, debug exceptions stop the run as
     /// [`ExitReason::IllegalInstruction`] instead of reaching the guest's vectors.
     pub fn set_coverage_points(&mut self, points: &[u64]) -> Result<(), VmError> {
+        for &ipa in points {
+            if !self.ram_range(ipa, 4)?.is_multiple_of(4) {
+                return Err(VmError::OutOfBounds { ipa, len: 4 });
+            }
+        }
         self.restore_snapshot()?;
         for (ipa, original) in std::mem::take(&mut self.coverage.pending) {
             self.patch(ipa, original)?;
         }
         self.coverage.reached.clear();
         for &ipa in points {
-            if !ipa.is_multiple_of(4) {
-                return Err(VmError::OutOfBounds { ipa, len: 4 });
-            }
             let mut original = [0; 4];
             self.read_guest_mem(ipa, &mut original)?;
-            if !self.coverage.pending.contains_key(&ipa) {
-                self.coverage.pending.insert(ipa, u32::from_le_bytes(original));
+            if let Entry::Vacant(entry) = self.coverage.pending.entry(ipa) {
+                entry.insert(u32::from_le_bytes(original));
                 self.patch(ipa, BREAKPOINT)?;
             }
         }

@@ -78,14 +78,8 @@ pub enum RestoreStep {
 #[cfg(feature = "sabotage")]
 impl RestoreStep {
     pub fn all() -> Vec<Self> {
-        let mut steps = vec![
-            Self::LastDirtyPage,
-            Self::HostWriteTracking,
-            Self::InstructionCache,
-            Self::WriteProtection,
-            Self::TranslationFlush,
-            Self::DebugRegisters,
-        ];
+        let mut steps = vec![Self::LastDirtyPage, Self::HostWriteTracking, Self::InstructionCache];
+        steps.extend([Self::WriteProtection, Self::TranslationFlush, Self::DebugRegisters]);
         steps.extend((0..CORE_REGS as u32).map(Self::CoreRegister));
         steps.extend((0..32).map(Self::SimdRegister));
         steps.extend(SYS_REGS.iter().chain(&ffi::HV_SYS_REG_PAC_KEYS).copied().map(Self::SystemRegister));
@@ -103,24 +97,22 @@ struct CpuState {
 
 impl CpuState {
     fn capture(vcpu: &Vcpu) -> Result<Self, VmError> {
+        fn read<const N: usize>(vcpu: &Vcpu, regs: &[u16; N]) -> Result<[u64; N], VmError> {
+            let mut values = [0; N];
+            for (&reg, value) in regs.iter().zip(&mut values) {
+                *value = vcpu.sys_reg(reg)?;
+            }
+            Ok(values)
+        }
         let mut state = Self {
             core: [0; CORE_REGS],
-            sys: [0; SYS_REGS.len()],
-            debug: [0; DEBUG_REGS.len()],
-            pac_keys: [0; ffi::HV_SYS_REG_PAC_KEYS.len()],
+            sys: read(vcpu, &SYS_REGS)?,
+            debug: read(vcpu, &DEBUG_REGS)?,
+            pac_keys: read(vcpu, &ffi::HV_SYS_REG_PAC_KEYS)?,
             simd: [Q([0; 16]); 32],
         };
         for (reg, value) in state.core.iter_mut().enumerate() {
             *value = vcpu.reg(reg as u32)?;
-        }
-        for (&reg, value) in SYS_REGS.iter().zip(&mut state.sys) {
-            *value = vcpu.sys_reg(reg)?;
-        }
-        for (&reg, value) in DEBUG_REGS.iter().zip(&mut state.debug) {
-            *value = vcpu.sys_reg(reg)?;
-        }
-        for (&reg, value) in ffi::HV_SYS_REG_PAC_KEYS.iter().zip(&mut state.pac_keys) {
-            *value = vcpu.sys_reg(reg)?;
         }
         for (reg, value) in state.simd.iter_mut().enumerate() {
             *value = vcpu.simd_reg(reg as u32)?;
@@ -131,18 +123,16 @@ impl CpuState {
     fn restore(&self, vm: &Vm) -> Result<(), VmError> {
         let vcpu = &vm.vcpu;
         for (reg, &value) in self.core.iter().enumerate() {
-            if vm.skips(RestoreStep::CoreRegister(reg as u32)) {
-                continue;
+            if !vm.skips(RestoreStep::CoreRegister(reg as u32)) {
+                vcpu.set_reg(reg as u32, value)?;
             }
-            vcpu.set_reg(reg as u32, value)?;
         }
         let sys_regs = SYS_REGS.iter().zip(&self.sys);
         let pac_keys = ffi::HV_SYS_REG_PAC_KEYS.iter().zip(&self.pac_keys);
         for (&reg, &value) in sys_regs.chain(pac_keys) {
-            if vm.skips(RestoreStep::SystemRegister(reg)) {
-                continue;
+            if !vm.skips(RestoreStep::SystemRegister(reg)) {
+                vcpu.set_sys_reg(reg, value)?;
             }
-            vcpu.set_sys_reg(reg, value)?;
         }
         if vm.debug_dirty && !vm.skips(RestoreStep::DebugRegisters) {
             for (&reg, &value) in DEBUG_REGS.iter().zip(&self.debug) {
@@ -150,10 +140,9 @@ impl CpuState {
             }
         }
         for (reg, &value) in self.simd.iter().enumerate() {
-            if vm.skips(RestoreStep::SimdRegister(reg as u32)) {
-                continue;
+            if !vm.skips(RestoreStep::SimdRegister(reg as u32)) {
+                vcpu.set_simd_reg(reg as u32, value)?;
             }
-            vcpu.set_simd_reg(reg as u32, value)?;
         }
         Ok(())
     }
@@ -369,35 +358,23 @@ mod tests {
     }
 
     #[test]
-    fn no_pages_make_no_extents() {
+    fn none_or_one_page() {
         assert_eq!(extents(&[]), []);
         assert_eq!(dirty(&[]).writable_extents().next(), None);
-    }
-
-    #[test]
-    fn one_page_is_one_extent() {
         assert_eq!(extents(&[0]), [(0, 1)]);
         assert_eq!(extents(&[63]), [(63, 1)]);
     }
 
     #[test]
-    fn adjacent_pages_merge() {
+    fn only_adjacent_pages_merge() {
         assert_eq!(extents(&(5..40).collect::<Vec<_>>()), [(5, 35)]);
         assert_eq!(extents(&[1, 2, 3, 7, 8, 20]), [(1, 3), (7, 2), (20, 1)]);
-    }
-
-    #[test]
-    fn alternating_pages_never_merge() {
         assert_eq!(extents(&[0, 2, 4, 6]), [(0, 1), (2, 1), (4, 1), (6, 1)]);
     }
 
     #[test]
-    fn order_of_dirtying_does_not_matter() {
+    fn order_and_duplicates_do_not_matter() {
         assert_eq!(extents(&[9, 3, 8, 1, 2]), [(1, 3), (8, 2)]);
-    }
-
-    #[test]
-    fn duplicates_are_absorbed() {
         assert_eq!(extents(&[4, 5, 4, 5, 5]), [(4, 2)]);
         // Also without `mark`, which already drops them.
         assert_eq!(list(merge_adjacent([4, 4, 5, 5, 7, 7].into_iter())), [(4, 2), (7, 1)]);

@@ -20,6 +20,7 @@ macro_rules! guest {
                 #[link_name = concat!("guest_", stringify!($name), "_end")]
                 static END: u8;
             }
+            // SAFETY: both symbols are in the assembly above, in this order.
             unsafe {
                 let start = &raw const START;
                 std::slice::from_raw_parts(start, (&raw const END).offset_from(start) as usize)

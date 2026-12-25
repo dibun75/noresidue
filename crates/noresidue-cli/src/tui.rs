@@ -148,8 +148,10 @@ impl View {
             Row::new([name.to_string(), count.to_string()]).style(style)
         });
         let unique = stats.unique_findings.load(Relaxed);
+        let covered = stats.covered.load(Relaxed);
+        let title = format!(" outcomes, {unique} unique, {covered} blocks ");
         let table = Table::new(rows, [Constraint::Fill(1), Constraint::Length(10)])
-            .block(Block::bordered().title(format!(" outcomes, {unique} unique findings ")));
+            .block(Block::bordered().title(title));
         frame.render_widget(table, outcomes);
 
         let text = printable(&stats.serial_tail());
@@ -193,12 +195,13 @@ mod tests {
         stats.execs.store(250, Relaxed);
         stats.hvc.store(4321, Relaxed);
         stats.outcomes[1].store(17, Relaxed);
+        stats.covered.store(62, Relaxed);
         stats.reset.record(Duration::from_micros(12));
         stats.push_serial(b"first\nguest says \x1b[2J hi\n");
         std::thread::sleep(Duration::from_millis(2));
         view.sample(&stats);
         let screen = render(100, 30, &view, &stats);
-        for text in ["250 / 1000", "seed 7", "p99", "4321", "17", "guest says .[2J hi", "peak"] {
+        for text in ["250 / 1000", "seed 7", "p99", "4321", "17", "guest says .[2J hi", "peak", "62 blocks"] {
             assert!(screen.contains(text), "missing {text:?} in\n{screen}");
         }
         assert!(!screen.contains('\x1b'));

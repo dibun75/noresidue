@@ -215,18 +215,26 @@ pub(crate) struct Vcpu {
     exit: *const HvVcpuExit,
 }
 
-// SAFETY (all methods): `id` is live, and we are on its owning thread.
+/// Calls the framework for a vCPU. For use inside `impl Vcpu` only.
+macro_rules! vcpu_call {
+    ($name:ident($($arg:expr),*)) => {
+        // SAFETY: `Vcpu` is `!Send` and destroys the vCPU only when dropped, so it
+        // is live and on its owning thread. Pointers are to locals of the right type.
+        hv(stringify!($name), unsafe { ffi::$name($($arg),*) })
+    };
+}
+
 impl Vcpu {
     fn new() -> Result<Self, VmError> {
         let (mut id, mut exit) = (0, null_mut());
-        hv("hv_vcpu_create", unsafe {
-            ffi::hv_vcpu_create(&mut id, &mut exit, null_mut())
-        })?;
+        vcpu_call!(hv_vcpu_create(&mut id, &mut exit, null_mut()))?;
         Ok(Self { id, exit })
     }
 
     fn run(&self) -> Result<HvVcpuExit, VmError> {
-        hv("hv_vcpu_run", unsafe { ffi::hv_vcpu_run(self.id) })?;
+        vcpu_call!(hv_vcpu_run(self.id))?;
+        // SAFETY: the framework keeps this valid while the vCPU exists, and has
+        // finished writing to it.
         Ok(unsafe { self.exit.read() })
     }
 
@@ -254,44 +262,32 @@ impl Vcpu {
 
     pub(crate) fn reg(&self, reg: u32) -> Result<u64, VmError> {
         let mut value = 0;
-        hv("hv_vcpu_get_reg", unsafe {
-            ffi::hv_vcpu_get_reg(self.id, reg, &mut value)
-        })?;
+        vcpu_call!(hv_vcpu_get_reg(self.id, reg, &mut value))?;
         Ok(value)
     }
 
     pub(crate) fn set_reg(&self, reg: u32, value: u64) -> Result<(), VmError> {
-        hv("hv_vcpu_set_reg", unsafe {
-            ffi::hv_vcpu_set_reg(self.id, reg, value)
-        })
+        vcpu_call!(hv_vcpu_set_reg(self.id, reg, value))
     }
 
     pub(crate) fn sys_reg(&self, reg: u16) -> Result<u64, VmError> {
         let mut value = 0;
-        hv("hv_vcpu_get_sys_reg", unsafe {
-            ffi::hv_vcpu_get_sys_reg(self.id, reg, &mut value)
-        })?;
+        vcpu_call!(hv_vcpu_get_sys_reg(self.id, reg, &mut value))?;
         Ok(value)
     }
 
     pub(crate) fn set_sys_reg(&self, reg: u16, value: u64) -> Result<(), VmError> {
-        hv("hv_vcpu_set_sys_reg", unsafe {
-            ffi::hv_vcpu_set_sys_reg(self.id, reg, value)
-        })
+        vcpu_call!(hv_vcpu_set_sys_reg(self.id, reg, value))
     }
 
     pub(crate) fn simd_reg(&self, reg: u32) -> Result<Q, VmError> {
         let mut value = Q([0; 16]);
-        hv("hv_vcpu_get_simd_fp_reg", unsafe {
-            ffi::hv_vcpu_get_simd_fp_reg(self.id, reg, &mut value)
-        })?;
+        vcpu_call!(hv_vcpu_get_simd_fp_reg(self.id, reg, &mut value))?;
         Ok(value)
     }
 
     pub(crate) fn set_simd_reg(&self, reg: u32, value: Q) -> Result<(), VmError> {
-        hv("hv_vcpu_set_simd_fp_reg", unsafe {
-            ffi::set_simd_fp_reg(self.id, reg, value)
-        })
+        vcpu_call!(set_simd_fp_reg(self.id, reg, value))
     }
 
     /// Number of breakpoints and watchpoints this CPU implements.
@@ -317,13 +313,13 @@ impl Vcpu {
     }
 
     fn skip_instruction(&self) -> Result<(), VmError> {
-        let pc = self.reg(ffi::HV_REG_PC)?;
-        self.set_reg(ffi::HV_REG_PC, pc + 4)
+        self.set_reg(ffi::HV_REG_PC, self.reg(ffi::HV_REG_PC)? + 4)
     }
 }
 
 impl Drop for Vcpu {
     fn drop(&mut self) {
+        // SAFETY: live until here, and `Vcpu` cannot have left its thread.
         let ret = unsafe { ffi::hv_vcpu_destroy(self.id) };
         debug_assert_eq!(ret, ffi::HV_SUCCESS, "hv_vcpu_destroy");
     }
