@@ -16,7 +16,7 @@ pub enum Op {
     WriteSp(u64),
     /// Stores to a page of the data area.
     Store { page: u16, value: u64 },
-    /// Replaces the function at [`SLOT`], then calls it, so that the new version
+    /// Replaces the function in a fixed slot, then calls it, so that the new version
     /// reaches the instruction cache.
     PatchCode(u16),
     /// Maps the test address to another page and reads through it, so that the

@@ -1,0 +1,16 @@
+name: Audit report
+description: Share the result of `noresidue audit` on your Mac
+title: "Audit: <chip>, macOS <version>"
+body:
+  - type: textarea
+    id: report
+    attributes:
+      label: Report
+      description: The file written by `audit --self-test --report report.md`
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything unusual?
+      description: For example a virtual machine, a beta version of macOS, or a second hypervisor running

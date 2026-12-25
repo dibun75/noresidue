@@ -1,5 +1,7 @@
 # noresidue
 
+[![CI](https://github.com/dibun75/noresidue/actions/workflows/ci.yml/badge.svg)](https://github.com/dibun75/noresidue/actions/workflows/ci.yml)
+
 **A snapshot-and-reset microVM for Apple Silicon that checks its own reset.**
 
 Fuzzers and sandboxes run untrusted code, then reset a VM instead of starting a new one. That is fast,
@@ -28,6 +30,7 @@ Needs an Apple Silicon Mac, macOS 15 or later, Rust and the Xcode command line t
 an M1 with macOS 27.3. The cargo runner signs each binary with the hypervisor entitlement.
 
 ```sh
+git clone https://github.com/dibun75/noresidue && cd noresidue
 cargo run --release -p noresidue-cli -- audit              # is the reset clean on this Mac?
 cargo run --release -p noresidue-cli -- fuzz --tui         # fuzz the built-in parser; q quits
 cargo run --release -p noresidue-cli -- run hello-uart     # run one guest
@@ -52,7 +55,7 @@ macOS version. [reports/](reports/README.md) collects them. It has only an M1 so
 audit on another Mac is the most useful contribution.
 
 **Other VMMs.** The audit runs on anything that implements a trait with six methods: write, read, run,
-snapshot, reset and registers. See `Subject` in [crates/noresidue-audit](crates/noresidue-audit).
+snapshot, reset and registers. [Auditing your own VMM](docs/auditing-a-vmm.md) explains how.
 
 ## Fuzzing your own C code
 
@@ -85,7 +88,8 @@ it does fault.
 | Audit command for the reset | yes | no | no |
 | Choose it to | check a reset, or fuzz small C code | run Linux programs | fuzz functions of a Mac binary |
 
-If you need Linux, use ignition. noresidue will not boot a kernel.
+If you need Linux, use ignition. noresidue will not boot a kernel. Both columns are from the projects'
+own documentation and code, as of December 2026.
 
 ## How a reset works
 
@@ -113,7 +117,7 @@ If you need Linux, use ignition. noresidue will not boot a kernel.
 ```
 
 The exact contract is in [SPEC.md](SPEC.md). The specification the project started from is
-[ADR-001](docs/ADR-001-initial-spec.md).
+[ADR-001](docs/ADR-001-initial-spec.md), from when the project was called hvsnap.
 
 ## What the hardware taught us
 
@@ -186,6 +190,12 @@ cache or branch predictor side channels.
 | `crates/noresidue-bench` | Benchmarks and the report |
 | `targets/` | Start-up code and libc for C targets, and the stb_image example |
 | `tests/adversarial.rs` | Hostile guests against the core |
+| `reports/` | Audit results by chip |
+
+## Contributing
+
+Run the audit on your Mac and share the report: see [CONTRIBUTING.md](CONTRIBUTING.md). Security problems
+go through [SECURITY.md](SECURITY.md).
 
 ## Licence
 

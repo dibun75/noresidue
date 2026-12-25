@@ -17,6 +17,9 @@ jobs:
       # Hosted runners are VMs without Hypervisor.framework, so tests that need
       # a guest are only built here. Run them on a Mac before a release.
       - run: cargo test --workspace --no-run
+      - run: cargo doc --workspace --no-deps --all-features
+        env:
+          RUSTDOCFLAGS: -D warnings
       - run: cargo test -p noresidue-core --lib
       - run: cargo test -p noresidue-guests --lib
       - run: cargo test -p noresidue-bench
