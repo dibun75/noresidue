@@ -219,13 +219,27 @@ whose segments lie in guest RAM, or raw code loaded and entered at `RAM_BASE`.
   address and `X1` to its length. A read past the end of the input is then an unmapped access.
 - The run ends with `HVC #1`. `HVC #3`, an unmapped access or an exception is a crash, a timeout is a
   hang.
-- A crash is identified by its kind, `PC` and `X30`. It is reported only after the same input was run
+- A crash is identified by its kind and `PC`, and for `HVC #3` also by `X30`, the caller. Its input is
+  then shortened, and what remains zeroed, for as long as that crash stays the same. It is reported only after the same input was run
   again after a reset and in a new VM. The report says if either did not crash.
 - Coverage points are the targets of direct branches in executable segments, and the instruction after
   each conditional one. Data in an executable segment could be mistaken for code.
 
 `targets/build.sh DIR` builds C code that defines `LLVMFuzzerTestOneInput` into such an ELF. The guest
-has a small libc and no sanitizers: memory errors show only if they fault or fail an assertion.
+has a small libc. Constructors run before the snapshot.
+
+**AddressSanitizer.** `targets/build.sh --asan DIR` has the compiler check the shadow byte of each
+access, at `(address >> 3) + 0x38DC_0000`. The shadow of all 16 MiB of RAM lies at `0x40DC_0000`,
+between heap and stack. `targets/asan.c` maintains it and reports an error with `HVC #3`:
+`X0 = 0xA5A1`, `X1` = address, `X2` = size, `X3` = 0 for a read, 1 for a write and 2 for `free`,
+`X4` = the shadow byte that forbids it, `X30` = where. Not noticed: an access that skips over a redzone
+into other valid memory, one of the up to 7 bytes before an input that does not start on a multiple of
+8, and a stack overflow, which runs into the shadow.
+
+**Several processes.** `--jobs N` starts N copies of the program, because a process can have one VM
+only. Each has its own seed and a share of the inputs. They report to the parent through pipes, and it
+passes on inputs that reach code that is new to all of them. Which worker is first depends on timing,
+so only `--jobs 1` is reproducible.
 
 ## 9. The Audit (`crates/noresidue-audit`)
 Everything a guest can observe is compared between two runs of the same probe: in a new VM where

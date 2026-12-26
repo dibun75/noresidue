@@ -24,3 +24,5 @@ jobs:
       - run: cargo test -p noresidue-guests --lib
       - run: cargo test -p noresidue-bench
       - run: sh targets/build.sh targets/stb_image
+      - run: sh targets/build.sh --asan targets/stb_image
+      - run: sh targets/build.sh --asan targets/planted_bugs

@@ -39,9 +39,30 @@ _start:
     msr     sctlr_el1, x2
     isb
     mov     x29, xzr
+    adrp    x19, __init_start       // constructors
+    add     x19, x19, :lo12:__init_start
+    adrp    x20, __init_end
+    add     x20, x20, :lo12:__init_end
+2:  cmp     x19, x20
+    b.hs    3f
+    ldr     x2, [x19], #8
+    blr     x2
+    b       2b
+3:
     hvc     #2                      // snapshot; every input starts here
+    mov     x19, x0
+    mov     x20, x1
+    mov     x2, sp
+    bl      noresidue_before_input
+    mov     x0, x19
+    mov     x1, x20
     bl      LLVMFuzzerTestOneInput
     hvc     #1                      // done
+
+// `asan.c` has another one.
+.weak noresidue_before_input
+noresidue_before_input:
+    ret
 
 // These do not return, and leave the caller in x30 for the crash report.
 .global noresidue_panic, __assert_fail, abort

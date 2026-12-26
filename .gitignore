@@ -1,3 +1,4 @@
 target/
 targets/*/target.elf
+targets/*/target-asan.elf
 .DS_Store

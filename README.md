@@ -62,25 +62,37 @@ snapshot, reset and registers. [Auditing your own VMM](docs/auditing-a-vmm.md) e
 Write a libFuzzer entry point, then build and run it:
 
 ```sh
-sh targets/build.sh targets/stb_image        # any directory with LLVMFuzzerTestOneInput
-cargo run --release -p noresidue-cli -- fuzz --target targets/stb_image/target.elf \
-    --corpus targets/stb_image/seeds --iters 1000000 --save crashes
+sh targets/build.sh --asan targets/stb_image     # any directory with LLVMFuzzerTestOneInput
+cargo run --release -p noresidue-cli -- fuzz --target targets/stb_image/target-asan.elf \
+    --corpus targets/stb_image/seeds --iters 1000000 --jobs 0 --save crashes
 ```
+
+```
+  #24652    heap-buffer-overflow, write of 1 byte at 0x4004c050
+            in stbi__psd_load+0xa74 (0x40022d78)
+            input 384250530001000000000000000300000004... (65 bytes, shrunk from 147)
+```
+
+- **Memory errors** are caught where they happen, by AddressSanitizer: accesses outside heap blocks,
+  stack variables, globals and the input, use after free and after scope, and bad calls to `free`.
+  Leave out `--asan` to fuzz the plain code, 1.3 to 2 times as fast.
+- **All cores:** `--jobs 0` starts one process per core, which share the inputs that reach new code.
 
 - **Coverage** comes from one-shot breakpoints, so the code needs no instrumentation. A block costs one
   exit the first time it runs and nothing afterwards.
-- **Every crash is confirmed** before it is reported: once more after a reset, and once in a new VM.
+- **Every crash is shrunk**, by removing bytes for as long as it still happens at the same place, and
+  **confirmed** before it is reported: in a new VM, and once more after a reset.
 - Crashes are grouped by where they happened, not by input.
 
 The build script needs `ld.lld`, which comes with Rust from rustup. With Homebrew's Rust, run
 `brew install lld` first.
 
-The example is stb_image 2.08, from 2015, chosen for its known bugs. A million inputs find four crash
-sites, all of which also fail in a normal macOS build ([finding 15](FINDINGS.md)).
+The example is stb_image 2.08, from 2015, chosen for its known bugs. A million inputs find 4 crash
+sites in the plain build and 11 with `--asan`. All of them also fail on macOS itself, under Apple's
+AddressSanitizer ([finding 15](FINDINGS.md)).
 
-Limits: one thread, no operating system, a very small libc, and no sanitizers in the guest. A memory
-error shows only if it faults or trips an assertion. The input ends at the end of RAM, so reading past
-it does fault.
+Limits: single-threaded code, no operating system, a very small libc, and 16 MiB of RAM. A crash
+report names the function but not the line.
 
 ## How it compares
 
@@ -156,7 +168,15 @@ Apple M1, macOS 27.3, 64 MiB guest, on battery with other programs open (load av
 | New VM to first UART byte, p50 | 51.4 µs |
 | HVC exit round trip, p50 | 875 ns |
 | UART store round trip, p50 | 958 ns |
-| Fuzzing the built-in parser, one thread, no coverage | 38,651 execs/s |
+| Fuzzing the built-in parser, one process, no coverage | 38,651 execs/s |
+
+Fuzzing stb_image with several processes, in execs/s. Each is the median of seeds 1 to 3 with 60,000
+inputs per process, on mains power (load average 2.5). The M1 has four fast and four slow cores.
+
+| Processes | 1 | 2 | 4 | 8 |
+|---|---|---|---|---|
+| Plain | 34,595 | 50,718 | 110,076 | 151,057 |
+| With `--asan` | 19,884 | 36,507 | 58,598 | 78,297 |
 
 Contiguous pages are restored with one protection call, scattered pages (every second one) with one
 call each. They are the best and the worst case. This run found no crossover with a full copy for
@@ -191,7 +211,7 @@ cache or branch predictor side channels.
 | `crates/noresidue-cli` | The `noresidue` command |
 | `crates/noresidue-guests` | A small assembler and the built-in guests |
 | `crates/noresidue-bench` | Benchmarks and the report |
-| `targets/` | Start-up code and libc for C targets, and the stb_image example |
+| `targets/` | Start-up code, libc and AddressSanitizer runtime for C targets, and two examples |
 | `tests/adversarial.rs` | Hostile guests against the core |
 | `reports/` | Audit results by chip |
 

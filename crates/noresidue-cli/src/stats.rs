@@ -1,6 +1,6 @@
 //! Statistics the vCPU thread publishes and the UI thread polls.
 //!
-//! There is one writer and no locks, so the UI can never stall a run. Readers
+//! Each counter is only added to, or has one writer. There are no locks, so the UI can never stall a run. Readers
 //! may see one counter a moment ahead of another, which is fine for display.
 
 use noresidue_core::TelemetrySnapshot;
@@ -63,6 +63,14 @@ impl Stats {
         self.uart.store(t.mmio_uart_writes, Relaxed);
         self.dirty.store(t.dirty_page_faults, Relaxed);
         self.other.store(t.other_exits, Relaxed);
+    }
+
+    /// Every counter that adds up across workers, in a fixed order.
+    pub fn counters(&self) -> impl Iterator<Item = &AtomicU64> {
+        [&self.execs, &self.hvc, &self.uart, &self.dirty, &self.other]
+            .into_iter()
+            .chain(&self.outcomes)
+            .chain(&self.reset.0)
     }
 
     pub fn push_serial(&self, bytes: &[u8]) {

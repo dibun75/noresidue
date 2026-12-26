@@ -249,11 +249,16 @@ Consequence: a guest can tell which kind of core it runs on.
 ## 15. Fuzzing a real C library: stb_image 2.08
 
 An old release, from 2015, chosen because it has known bugs. One million inputs take under a minute at
-about 22,000 per second. They reach about 2,100 of 3,314 blocks and end at the same four crash sites
+24,000 per second. They reach about 2,100 of 3,318 blocks and end at the same four crash sites
 with seeds 1 and 2: assertions in `stbi__extend_receive` (inlined in two places),
 `stbi__create_png_image_raw` and `stbi__convert_format`. All of them also fail in a normal macOS build.
-With AddressSanitizer the last one is a heap buffer overflow. These say nothing about current
+Under AddressSanitizer the last one is a heap buffer overflow. These say nothing about current
 releases.
+
+Built with `--asan`, the same number of inputs from seed 1 ends at 11 crash sites: 3 assertions, and 8
+memory errors that the plain build ran past, in the heap, the stack and a global table. The
+sanitizer's runtime is ours, so each saved input, 15 from both builds, was also run on macOS under
+Apple's AddressSanitizer. All 15 fail there too, and all 8 memory errors are of the same kind.
 
 Two mistakes on the way:
 - All failed assertions stop at the same `HVC`, so they counted as one crash. The caller in `X30` is
@@ -264,6 +269,8 @@ Two mistakes on the way:
     sh targets/build.sh targets/stb_image
     cargo run --release -p noresidue-cli -- fuzz --target targets/stb_image/target.elf \
         --corpus targets/stb_image/seeds --iters 1000000
+
+The same with `build.sh --asan` and `target-asan.elf` gives the other result.
 
 ## Security and isolation
 

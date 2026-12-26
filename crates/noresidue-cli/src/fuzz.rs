@@ -2,12 +2,14 @@
 
 use crate::stats::{Stats, OUTCOMES};
 use crate::target::Target;
+use crate::triage::{outcome, site, triage, Site};
+use crate::workers::{self, Worker};
 use crate::{tui, FuzzArgs};
 use noresidue_core::{ExitReason, RunLimits, Vm, VmConfig, VmError};
 use std::collections::HashSet;
 use std::error::Error;
 use std::fmt::Write as _;
-use std::io::IsTerminal;
+use std::io::{self, IsTerminal};
 use std::path::Path;
 use std::process::ExitCode;
 use std::sync::atomic::Ordering::Relaxed;
@@ -16,33 +18,51 @@ use std::time::{Duration, Instant};
 const MAX_INPUT: usize = 4096;
 /// Far more than any input should need, so hitting it means a runaway guest.
 const MAX_EXITS: u64 = 100_000;
-/// Bounds memory if every crash looks new, such as one per wild address.
+/// Bounds memory if every crash looks new, such as one per wild jump.
 const MAX_FINDINGS: usize = 256;
 
-/// For the code before the snapshot request, which may set up a lot.
-const BOOT_TIMEOUT: Duration = Duration::from_secs(5);
+pub struct Limits {
+    /// For one input.
+    pub run: RunLimits,
+    /// For the code before the snapshot request, which may set up a lot.
+    pub boot: RunLimits,
+}
 
-/// The kind of exit and where it happened, which is what makes a crash the same
-/// as another one: the instruction and, for a panic, the caller of the panic
-/// function according to `X30`. The address a crash touched is not: one bug can touch thousands.
-type Site = (usize, u64, u64);
+impl Limits {
+    fn new(args: &FuzzArgs) -> Self {
+        let timeout = Duration::from_millis(args.timeout_ms);
+        Self {
+            run: RunLimits { max_exits: MAX_EXITS, timeout },
+            boot: RunLimits { max_exits: MAX_EXITS, timeout: Duration::from_secs(5) },
+        }
+    }
+}
 
-struct Finding {
-    iteration: u64,
-    site: Site,
-    exit: ExitReason,
-    input: Vec<u8>,
-    verdict: Verdict,
+pub struct Finding {
+    pub iteration: u64,
+    pub site: Site,
+    /// Filled in, like all below, by [`triage`].
+    pub what: String,
+    /// The shortest input known to do it.
+    pub input: Vec<u8>,
+    original_len: usize,
+    pub verdict: Verdict,
 }
 
 impl Finding {
-    fn is_confirmed(&self) -> bool {
+    pub fn new(iteration: u64, site: Site, input: Vec<u8>) -> Self {
+        let original_len = input.len();
+        let verdict = Verdict::Confirmed;
+        Self { iteration, site, what: String::new(), input, original_len, verdict }
+    }
+
+    pub fn is_confirmed(&self) -> bool {
         matches!(self.verdict, Verdict::Confirmed)
     }
 }
 
 /// What a finding does in a VM that has run nothing else.
-enum Verdict {
+pub enum Verdict {
     /// The same, both there and after a reset.
     Confirmed,
     /// Finishes when given more time.
@@ -50,15 +70,69 @@ enum Verdict {
     Different(String),
 }
 
+/// Whoever wants to know what the loop finds.
+pub trait Link {
+    /// An input that another worker found worth keeping.
+    fn received(&mut self) -> Option<Vec<u8>>;
+    fn covered(&mut self, points: &[u64], input: &[u8]) -> io::Result<()>;
+    fn found(&mut self, finding: Finding) -> io::Result<()>;
+    /// Called after every input.
+    fn tick(&mut self, stats: &Stats) -> io::Result<()>;
+    fn finish(&mut self, stats: &Stats) -> io::Result<()>;
+    fn is_stopped(&self) -> bool;
+}
+
+/// The only worker, in this process.
+struct Alone<'a> {
+    stats: &'a Stats,
+    findings: Vec<Finding>,
+    kept: usize,
+}
+
+impl Link for Alone<'_> {
+    fn received(&mut self) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn covered(&mut self, points: &[u64], _: &[u8]) -> io::Result<()> {
+        self.stats.covered.fetch_add(points.len() as u64, Relaxed);
+        self.kept += 1;
+        Ok(())
+    }
+
+    fn found(&mut self, finding: Finding) -> io::Result<()> {
+        self.findings.push(finding);
+        self.stats.unique_findings.store(self.findings.len() as u64, Relaxed);
+        Ok(())
+    }
+
+    fn tick(&mut self, _: &Stats) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn finish(&mut self, _: &Stats) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.stats.stop.load(Relaxed)
+    }
+}
+
 struct Campaign {
+    target: Target,
     findings: Vec<Finding>,
     elapsed: Duration,
     blocks: usize,
-    corpus: usize,
+    kept: usize,
+    jobs: u32,
 }
 
 pub fn command(args: &FuzzArgs) -> Result<ExitCode, Box<dyn Error>> {
-    if args.tui && !std::io::stdout().is_terminal() {
+    if let Some(worker) = args.worker {
+        return work(args, worker);
+    }
+    if args.tui && !io::stdout().is_terminal() {
         return Err("--tui needs a terminal".into());
     }
     let stats = Stats::new();
@@ -81,63 +155,108 @@ pub fn command(args: &FuzzArgs) -> Result<ExitCode, Box<dyn Error>> {
     }
     report(args, &stats, &campaign);
     if let Some(dir) = &args.save {
-        save(dir, &campaign.findings)?;
+        save(dir, &campaign.target, &campaign.findings)?;
     }
     Ok(ExitCode::SUCCESS)
 }
 
+fn jobs(args: &FuzzArgs) -> io::Result<u32> {
+    match args.jobs {
+        0 => Ok(std::thread::available_parallelism()?.get() as u32),
+        jobs => Ok(jobs),
+    }
+}
+
+fn read_target(args: &FuzzArgs) -> Result<Target, Box<dyn Error>> {
+    match &args.target {
+        Some(path) => Target::read(path),
+        None => Ok(Target::raw(noresidue_guests::fuzz_parser_target())),
+    }
+}
+
 fn fuzz(args: &FuzzArgs, stats: &Stats) -> Result<Campaign, Box<dyn Error>> {
-    let limits = RunLimits {
-        max_exits: MAX_EXITS,
-        timeout: Duration::from_millis(args.timeout_ms),
+    let target = read_target(args)?;
+    let blocks = if args.no_coverage { 0 } else { target.blocks().len() };
+    let jobs = jobs(args)?;
+    let start = Instant::now();
+    let (mut findings, kept) = if jobs == 1 {
+        let mut alone = Alone { stats, findings: Vec::new(), kept: 0 };
+        fuzz_loop(args, &target, args.iters, args.seed, stats, &mut alone)?;
+        (alone.findings, alone.kept)
+    } else {
+        // Better one complaint about a broken target than one from each worker.
+        drop(target.boot(VmConfig::default(), Limits::new(args).boot)?);
+        workers::run(jobs, stats)?
     };
-    let target = match &args.target {
-        Some(path) => Target::read(path)?,
-        None => Target::raw(noresidue_guests::fuzz_parser_target()),
-    };
+    let elapsed = start.elapsed();
+    triage(&target, &mut findings, &Limits::new(args))?;
+    Ok(Campaign { target, findings, elapsed, blocks, kept, jobs })
+}
+
+/// The whole life of one worker process.
+fn work(args: &FuzzArgs, worker: u32) -> Result<ExitCode, Box<dyn Error>> {
+    let jobs = jobs(args)?;
+    let (n, jobs) = (u64::from(worker), u64::from(jobs));
+    let share = args.iters / jobs + u64::from(n < args.iters % jobs);
+    let seed = args.seed ^ n << 32;
+    let mut link = Worker::new(worker);
+    fuzz_loop(args, &read_target(args)?, share, seed, &Stats::new(), &mut link)?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn fuzz_loop(
+    args: &FuzzArgs,
+    target: &Target,
+    iterations: u64,
+    seed: u64,
+    stats: &Stats,
+    link: &mut impl Link,
+) -> Result<(), Box<dyn Error>> {
+    let limits = Limits::new(args);
     let mut corpus = match &args.corpus {
         Some(dir) => read_corpus(dir)?,
         None if args.target.is_some() => vec![Vec::new()],
         None => vec![noresidue_guests::fuzz_seed_input()],
     };
     let seeds = corpus.len() as u64;
-    let boot_limits = RunLimits { timeout: BOOT_TIMEOUT, ..limits };
-    let mut vm = target.boot(VmConfig::default(), boot_limits)?;
+    let mut vm = target.boot(VmConfig::default(), limits.boot)?;
     let blocks = if args.no_coverage { Vec::new() } else { target.blocks() };
     vm.set_coverage_points(&blocks)?;
 
-    let mut rng = Rng(args.seed);
+    let mut rng = Rng(seed);
     let mut seen = HashSet::new();
-    let mut findings = Vec::new();
-    let start = Instant::now();
-    for iteration in 0..args.iters {
-        if stats.stop.load(Relaxed) {
+    for iteration in 0..iterations {
+        if link.is_stopped() {
             break;
         }
         // The seeds themselves go first.
-        let input = if iteration < seeds {
+        let received = if iteration < seeds { None } else { link.received() };
+        let is_ours = received.is_none();
+        let input = if let Some(input) = received {
+            input
+        } else if iteration < seeds {
             corpus[iteration as usize].clone()
         } else {
             mutate(&corpus[rng.below(corpus.len())], &mut rng)
         };
         inject(&mut vm, &input)?;
-        let exit = vm.run(limits)?;
+        let exit = vm.run(limits.run)?;
 
         stats.outcomes[outcome(&exit)].fetch_add(1, Relaxed);
         stats.push_serial(vm.serial_output());
-        let reached = vm.take_new_coverage().len() as u64;
-        if reached > 0 {
-            stats.covered.fetch_add(reached, Relaxed);
+        let reached = vm.take_new_coverage();
+        if !reached.is_empty() {
+            if is_ours {
+                link.covered(&reached, &input)?;
+            }
             if iteration >= seeds {
                 corpus.push(input.clone());
             }
         }
-        if !matches!(exit, ExitReason::Halted { .. }) && findings.len() < MAX_FINDINGS {
+        if !matches!(exit, ExitReason::Halted { .. }) && seen.len() < MAX_FINDINGS {
             let site = site(&vm, &exit)?;
             if seen.insert(site) {
-                let verdict = Verdict::Confirmed;
-                findings.push(Finding { iteration, site, exit, input, verdict });
-                stats.unique_findings.store(findings.len() as u64, Relaxed);
+                link.found(Finding::new(iteration, site, input))?;
             }
         }
 
@@ -145,44 +264,11 @@ fn fuzz(args: &FuzzArgs, stats: &Stats) -> Result<Campaign, Box<dyn Error>> {
         vm.restore_snapshot()?;
         stats.reset.record(reset.elapsed());
         stats.publish_telemetry(&vm.telemetry());
-        stats.execs.store(iteration + 1, Relaxed);
+        stats.execs.fetch_add(1, Relaxed);
+        link.tick(stats)?;
     }
-    let elapsed = start.elapsed();
-    // A process can only have one VM at a time.
-    drop(vm);
-    for finding in &mut findings {
-        finding.verdict = replay(&target, finding, boot_limits, limits)?;
-    }
-    Ok(Campaign { findings, elapsed, blocks: blocks.len(), corpus: corpus.len() })
-}
-
-/// Runs a finding in a new VM, and once more after a reset.
-fn replay(
-    target: &Target,
-    finding: &Finding,
-    boot_limits: RunLimits,
-    limits: RunLimits,
-) -> Result<Verdict, Box<dyn Error>> {
-    let mut vm = target.boot(VmConfig::default(), boot_limits)?;
-    if finding.exit == ExitReason::Timeout {
-        inject(&mut vm, &finding.input)?;
-        let start = Instant::now();
-        let exit = vm.run(RunLimits { timeout: limits.timeout * 20, ..limits })?;
-        return Ok(match exit {
-            ExitReason::Timeout => Verdict::Confirmed,
-            ExitReason::Halted { .. } => Verdict::Slow(start.elapsed()),
-            exit => Verdict::Different(describe(&exit)),
-        });
-    }
-    for _ in 0..2 {
-        inject(&mut vm, &finding.input)?;
-        let exit = vm.run(limits)?;
-        if exit != finding.exit || site(&vm, &exit)? != finding.site {
-            return Ok(Verdict::Different(describe(&exit)));
-        }
-        vm.restore_snapshot()?;
-    }
-    Ok(Verdict::Confirmed)
+    link.finish(stats)?;
+    Ok(())
 }
 
 /// Passes an input to a target that has asked for its snapshot. It ends where
@@ -192,20 +278,6 @@ pub fn inject(vm: &mut Vm, input: &[u8]) -> Result<(), VmError> {
     vm.write_guest_mem(ipa, input)?;
     vm.set_reg(0, ipa)?;
     vm.set_reg(1, input.len() as u64)
-}
-
-fn site(vm: &Vm, exit: &ExitReason) -> Result<Site, VmError> {
-    let pc = match exit {
-        ExitReason::IllegalInstruction { pc, .. } => *pc,
-        // Stopped wherever it happened to be.
-        ExitReason::Timeout | ExitReason::ExitLimitExceeded => 0,
-        _ => vm.pc()?,
-    };
-    let caller = match exit {
-        ExitReason::GuestPanic { .. } => vm.get_reg(30)?,
-        _ => 0,
-    };
-    Ok((outcome(exit), pc, caller))
 }
 
 fn read_corpus(dir: &Path) -> Result<Vec<Vec<u8>>, Box<dyn Error>> {
@@ -230,60 +302,36 @@ fn read_corpus(dir: &Path) -> Result<Vec<Vec<u8>>, Box<dyn Error>> {
 }
 
 /// Writes each confirmed crash to a file named after its kind and place.
-fn save(dir: &Path, findings: &[Finding]) -> Result<(), Box<dyn Error>> {
+fn save(dir: &Path, target: &Target, findings: &[Finding]) -> Result<(), Box<dyn Error>> {
     std::fs::create_dir_all(dir)?;
     for f in findings.iter().filter(|f| f.is_confirmed()) {
-        let (kind, pc, caller) = f.site;
-        let pc = if caller == 0 { pc } else { caller };
-        let name = format!("{}-{pc:x}", OUTCOMES[kind].replace(' ', "-"));
+        let mut name = OUTCOMES[f.site.kind].replace(' ', "-");
+        if let Some(pc) = f.site.location() {
+            // Symbols can hold any character, and file names cannot.
+            let function = target.function_at(pc).unwrap_or_default();
+            let function = function.split('+').next().unwrap_or_default();
+            let function = function.replace(|c: char| !c.is_ascii_alphanumeric() && c != '_', "_");
+            let _ = write!(name, "-{pc:x}{}{function}", if function.is_empty() { "" } else { "-" });
+        }
         std::fs::write(dir.join(name), &f.input)?;
     }
     Ok(())
 }
 
-/// Index into [`OUTCOMES`].
-fn outcome(exit: &ExitReason) -> usize {
-    match exit {
-        ExitReason::Halted { .. } => 0,
-        ExitReason::GuestPanic { .. } => 1,
-        ExitReason::UnmappedMemoryFault { .. } => 2,
-        ExitReason::IllegalInstruction { .. } => 3,
-        ExitReason::UnknownHypercall(_) => 4,
-        ExitReason::Timeout => 5,
-        ExitReason::ExitLimitExceeded => 6,
-        ExitReason::SnapshotRequested => 7,
-    }
-}
-
-pub fn describe(exit: &ExitReason) -> String {
-    match exit {
-        ExitReason::Halted { code } => format!("halted, code {code:#x}"),
-        ExitReason::GuestPanic { code } => format!("guest panic, code {code:#x}"),
-        ExitReason::UnmappedMemoryFault { ipa, is_write } => {
-            let access = if *is_write { "write to" } else { "read from" };
-            format!("{access} unmapped address {ipa:#x}")
-        }
-        ExitReason::IllegalInstruction { esr, pc } => {
-            let class = noresidue_core::esr::exception_class(*esr);
-            format!("exception at {pc:#x}, esr {esr:#x} (class {class:#04x})")
-        }
-        ExitReason::UnknownHypercall(imm) => format!("unknown hypercall {imm:#x}"),
-        ExitReason::Timeout => "timeout".into(),
-        ExitReason::ExitLimitExceeded => "exit limit exceeded".into(),
-        ExitReason::SnapshotRequested => "snapshot requested".into(),
-    }
-}
-
 fn report(args: &FuzzArgs, stats: &Stats, campaign: &Campaign) {
     let execs = stats.execs.load(Relaxed);
     let secs = campaign.elapsed.as_secs_f64();
-    println!("{execs} execs in {secs:.2} s, {:.0} execs/sec, seed {}", execs as f64 / secs, args.seed);
+    let jobs = match campaign.jobs {
+        1 => String::new(),
+        jobs => format!(", {jobs} processes"),
+    };
+    println!("{execs} execs in {secs:.2} s, {:.0} execs/sec, seed {}{jobs}", execs as f64 / secs, args.seed);
     if let Some([p50, p95, p99]) = stats.reset.percentiles([50.0, 95.0, 99.0]) {
         println!("reset latency: p50 {p50:.1} us, p95 {p95:.1} us, p99 {p99:.1} us");
     }
     if campaign.blocks > 0 {
         let covered = stats.covered.load(Relaxed);
-        println!("coverage: {covered} of {} blocks, {} inputs kept", campaign.blocks, campaign.corpus);
+        println!("coverage: {covered} of {} blocks, {} inputs kept", campaign.blocks, campaign.kept);
     }
     println!("\noutcomes");
     for (name, count) in OUTCOMES.iter().zip(&stats.outcomes) {
@@ -307,13 +355,19 @@ fn report(args: &FuzzArgs, stats: &Stats, campaign: &Campaign) {
             }
             Verdict::Different(exit) => format!(" [NOT CONFIRMED: {exit} in a new VM]"),
         };
-        let at = match f.site {
-            (_, 0, _) => String::new(),
-            (_, pc, 0) => format!(", pc {pc:#x}"),
-            (_, _, caller) => format!(", called from {caller:#x}"),
+        let at = match f.site.location() {
+            None => String::new(),
+            Some(pc) => match campaign.target.function_at(pc) {
+                None => format!(", pc {pc:#x}"),
+                Some(function) => format!("\n            in {function} ({pc:#x})"),
+            },
         };
-        println!("  #{:<8} {}{at}{verdict}", f.iteration, describe(&f.exit));
-        println!("            input {}", hex(&f.input));
+        println!("  #{:<8} {}{at}{verdict}", f.iteration, f.what);
+        let was = match f.original_len {
+            len if len == f.input.len() => String::new(),
+            len => format!(", shrunk from {len}"),
+        };
+        println!("            input {} ({} bytes{was})", hex(&f.input), f.input.len());
     }
     if findings.len() > 40 {
         println!("  and {} more", findings.len() - 40);
@@ -337,7 +391,7 @@ fn hex(bytes: &[u8]) -> String {
         let _ = write!(out, "{byte:02x}");
     }
     if bytes.len() > SHOWN {
-        let _ = write!(out, "... ({} bytes)", bytes.len());
+        out += "...";
     }
     out
 }

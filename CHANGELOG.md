@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0
+
+- `targets/build.sh --asan` builds C targets with AddressSanitizer. Its runtime is part of the guest.
+- Crash reports, saved files and `noresidue run` name the function in which a crash happened.
+- `noresidue fuzz` shrinks the input of each crash.
+- `noresidue fuzz --jobs N` fuzzes with N processes that share what they find.
+- C targets run their constructors before the snapshot.
+
 ## 0.1.0
 
 First public version.

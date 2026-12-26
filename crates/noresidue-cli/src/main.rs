@@ -4,7 +4,9 @@ mod audit;
 mod fuzz;
 mod stats;
 mod target;
+mod triage;
 mod tui;
+mod workers;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use noresidue_core::{ExitReason, RunLimits, VmConfig};
@@ -103,6 +105,13 @@ struct FuzzArgs {
     /// Seed for the mutator. The same seed generates the same inputs.
     #[arg(long, default_value_t = 1)]
     seed: u64,
+    /// Processes to fuzz with, each with a VM of its own; 0 means one per core.
+    /// They share what they find, so only a single one is reproducible.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(0..=64))]
+    jobs: u32,
+    /// This process is worker number N of another one.
+    #[arg(long, hide = true)]
+    worker: Option<u32>,
     /// Show a live dashboard.
     #[arg(long)]
     tui: bool,
@@ -186,8 +195,10 @@ fn run(args: &RunArgs) -> Result<ExitCode, Box<dyn Error>> {
     };
 
     let t = vm.telemetry();
-    println!("exit:      {}", fuzz::describe(&exit));
-    println!("pc:        {:#x}", vm.pc()?);
+    println!("exit:      {}", triage::describe_stop(&target, &vm, &exit)?);
+    let pc = triage::site(&vm, &exit)?.location().map_or_else(|| vm.pc(), Ok)?;
+    let function = target.function_at(pc).map(|name| format!(" in {name}")).unwrap_or_default();
+    println!("pc:        {pc:#x}{function}");
     println!("serial:    {:?}", String::from_utf8_lossy(vm.serial_output()));
     if vm.serial_dropped() > 0 {
         println!("           {} more bytes were dropped", vm.serial_dropped());

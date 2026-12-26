@@ -9,6 +9,10 @@ use std::path::Path;
 pub struct Target {
     entry: u64,
     segments: Vec<Segment>,
+    /// Address and name of each function, sorted.
+    symbols: Vec<(u64, String)>,
+    /// Where the shadow of address 0 would be, if built with AddressSanitizer.
+    shadow: Option<u64>,
 }
 
 struct Segment {
@@ -23,7 +27,28 @@ impl Target {
         Self {
             entry: RAM_BASE,
             segments: vec![Segment { ipa: RAM_BASE, bytes: code, executable: true }],
+            symbols: Vec::new(),
+            shadow: None,
         }
+    }
+
+    /// The function that holds an instruction, as `name+0x1c`.
+    pub fn function_at(&self, pc: u64) -> Option<String> {
+        let next = self.symbols.partition_point(|(ipa, _)| *ipa <= pc);
+        let (ipa, name) = self.symbols[..next].last()?;
+        self.is_code(pc).then(|| format!("{name}+{:#x}", pc - ipa))
+    }
+
+    /// The address whose shadow byte is at `ipa`, rounded down to 8.
+    pub fn shadowed(&self, ipa: u64) -> Option<u64> {
+        let offset = ipa.checked_sub(self.shadow?)?;
+        (offset < 1 << 33).then_some(offset << 3)
+    }
+
+    fn is_code(&self, ipa: u64) -> bool {
+        self.segments
+            .iter()
+            .any(|s| s.executable && ipa >= s.ipa && ipa - s.ipa < s.bytes.len() as u64 / 4 * 4)
     }
 
     /// Reads a statically linked AArch64 ELF, or anything else as raw code.
@@ -41,10 +66,7 @@ impl Target {
         const EXEC: u64 = 2;
         const AARCH64: u64 = 183;
         const LOAD: u64 = 1;
-        let field = |at: usize, len: usize| {
-            let bytes = file.get(at..at.checked_add(len)?)?;
-            Some(bytes.iter().rev().fold(0, |value, &byte| value << 8 | u64::from(byte)))
-        };
+        let field = |at: usize, len: usize| field(file, at, len);
         // 64-bit, little-endian.
         if field(4, 2)? != 0x0102 || field(16, 2)? != EXEC || field(18, 2)? != AARCH64 {
             return None;
@@ -64,7 +86,41 @@ impl Target {
                 executable: field(header + 4, 4)? & 1 != 0,
             });
         }
-        Some(Self { entry: field(24, 8)?, segments })
+        let mut target = Self { entry: field(24, 8)?, segments, symbols: Vec::new(), shadow: None };
+        // Names only help the reader, so a damaged table is no error.
+        target.read_symbols(file);
+        Some(target)
+    }
+
+    fn read_symbols(&mut self, file: &[u8]) -> Option<()> {
+        const SYMTAB: u64 = 2;
+        const FUNCTION: u8 = 2;
+        const UNTYPED: u8 = 0;
+        let field = |at: usize, len: usize| field(file, at, len);
+        let (table, size, count) = (field(40, 8)? as usize, field(58, 2)? as usize, field(60, 2)?);
+        let section = |n: u64| table.checked_add(size.checked_mul(n as usize)?);
+        let symtab = (0..count).filter_map(section).find(|&s| field(s + 4, 4) == Some(SYMTAB))?;
+        let contents = |s: usize| {
+            let (offset, len) = (field(s + 24, 8)? as usize, field(s + 32, 8)? as usize);
+            file.get(offset..offset.checked_add(len)?)
+        };
+        let names = contents(section(field(symtab + 40, 4)?)?)?;
+        for symbol in contents(symtab)?.as_chunks::<24>().0 {
+            let name = names.get(self::field(symbol, 0, 4)? as usize..)?;
+            let name = name.split(|&byte| byte == 0).next()?;
+            let name = String::from_utf8_lossy(name).into_owned();
+            let ipa = self::field(symbol, 8, 8)?;
+            if name == "__asan_shadow_offset" {
+                self.shadow = Some(ipa);
+            }
+            // `$x` and `$d` only mark where code and data begin.
+            let is_label = matches!(symbol[4] & 0xf, FUNCTION | UNTYPED);
+            if is_label && self.is_code(ipa) && !name.is_empty() && !name.starts_with('$') {
+                self.symbols.push((ipa, name));
+            }
+        }
+        self.symbols.sort();
+        Some(())
     }
 
     /// A new VM with the program loaded.
@@ -83,7 +139,7 @@ impl Target {
         match vm.run(limits)? {
             ExitReason::SnapshotRequested => vm.take_snapshot()?,
             exit => {
-                let how = crate::fuzz::describe(&exit);
+                let how = crate::triage::describe(&exit);
                 return Err(format!("the target must request a snapshot first: {how}").into());
             }
         }
@@ -93,12 +149,8 @@ impl Target {
     /// The start of every block that a direct branch in executable code leads
     /// to: its target, and for a conditional one also the next instruction.
     pub fn blocks(&self) -> Vec<u64> {
-        let code: Vec<_> = self.segments.iter().filter(|s| s.executable).collect();
-        let is_code = |ipa: u64| {
-            code.iter().any(|s| ipa >= s.ipa && ipa - s.ipa < s.bytes.len() as u64 / 4 * 4)
-        };
         let mut blocks = BTreeSet::new();
-        for segment in &code {
+        for segment in self.segments.iter().filter(|s| s.executable) {
             for (n, word) in segment.bytes.as_chunks().0.iter().enumerate() {
                 let pc = segment.ipa + n as u64 * 4;
                 let word = u32::from_le_bytes(*word);
@@ -109,8 +161,14 @@ impl Target {
                 }
             }
         }
-        blocks.into_iter().filter(|&ipa| is_code(ipa)).collect()
+        blocks.into_iter().filter(|&ipa| self.is_code(ipa)).collect()
     }
+}
+
+/// A little-endian number of up to 8 bytes.
+fn field(file: &[u8], at: usize, len: usize) -> Option<u64> {
+    let bytes = file.get(at..at.checked_add(len)?)?;
+    Some(bytes.iter().rev().fold(0, |value, &byte| value << 8 | u64::from(byte)))
 }
 
 /// The offset of a direct branch, and whether it is conditional.
@@ -178,6 +236,44 @@ mod tests {
         assert!(Target::elf(&elf(code.as_flattened(), false)).unwrap().blocks().is_empty());
         for len in 0..file.len() {
             assert!(Target::elf(&file[..len]).is_none(), "{len}");
+        }
+    }
+
+    #[test]
+    fn functions_have_names() {
+        let mut file = elf(&[0; 32], true);
+        let names = file.len();
+        file.extend(b"\0first\0second\0$x\0__asan_shadow_offset\0");
+        let symbols = file.len();
+        let code = RAM_BASE + 0x4000;
+        let shadow = 0x38dc_0000;
+        let all = [(7u32, 2u8, code + 16), (1, 0, code), (14, 0, code + 20), (17, 0, shadow)];
+        for (name, kind, ipa) in all {
+            file.extend(name.to_le_bytes());
+            file.extend([kind, 0, 1, 0]);
+            file.extend(ipa.to_le_bytes());
+            file.extend([0; 8]);
+        }
+        let sections = file.len();
+        for (kind, start, end, link) in [(3u32, names, symbols, 0u32), (2, symbols, sections, 0)] {
+            let mut section = [0; 64];
+            section[4..8].copy_from_slice(&kind.to_le_bytes());
+            section[24..32].copy_from_slice(&(start as u64).to_le_bytes());
+            section[32..40].copy_from_slice(&((end - start) as u64).to_le_bytes());
+            section[40..44].copy_from_slice(&link.to_le_bytes());
+            file.extend(section);
+        }
+        file[40..48].copy_from_slice(&(sections as u64).to_le_bytes());
+        file[58..62].copy_from_slice(&[64, 0, 2, 0]);
+
+        let target = Target::elf(&file).unwrap();
+        assert_eq!(target.function_at(code + 12).unwrap(), "first+0xc");
+        assert_eq!(target.function_at(code + 28).unwrap(), "second+0xc");
+        assert_eq!(target.function_at(code - 4), None);
+        assert_eq!(target.function_at(code + 32), None);
+        assert_eq!(target.shadowed(shadow + 2), Some(16));
+        for len in 120 + 32..file.len() {
+            assert!(Target::elf(&file[..len]).is_some());
         }
     }
 }
