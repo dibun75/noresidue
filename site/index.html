@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>noresidue: a microVM reset that checks itself</title>
+<meta name="description" content="A snapshot-and-reset microVM for Apple Silicon. It resets a guest in microseconds, then audits what the reset left behind.">
+<link rel="canonical" href="https://dibun75.github.io/noresidue/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://dibun75.github.io/noresidue/">
+<meta property="og:title" content="noresidue: a microVM reset that checks itself">
+<meta property="og:description" content="Resets an ARM64 guest in microseconds on Apple Silicon, then audits what the reset left behind. Fuzzes C code with it.">
+<meta property="og:image" content="https://dibun75.github.io/noresidue/preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="noresidue. Reset a microVM in microseconds. Then prove nothing stayed behind.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cg fill='%2316794a'%3E%3Crect x='2' y='2' width='12' height='12' rx='2'/%3E%3Crect x='18' y='18' width='12' height='12' rx='2'/%3E%3Crect x='2' y='18' width='12' height='12' rx='2'/%3E%3C/g%3E%3Crect x='18' y='2' width='12' height='12' rx='2' fill='%23d98a1f'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+<nav><b>noresidue</b><a href="#audit">Audit</a><a href="#fuzz">Fuzz</a><a href="https://github.com/dibun75/noresidue">GitHub</a></nav>
+
+<header class="hero">
+  <div>
+    <h1>Reset a VM in microseconds. Then check that nothing stayed behind.</h1>
+    <p class="lead">Fuzzers and sandboxes reuse one virtual machine for run after run. That is only safe if a reset removes every trace of the run before. noresidue does the reset on Apple Silicon, and audits it.</p>
+    <div class="buttons"><a class="button main" href="#start">Run it on your Mac</a><a class="button" href="https://github.com/dibun75/noresidue">Read the code</a></div>
+  </div>
+  <div class="machine">
+    <div class="pages" id="pages" role="img" aria-label="An illustration of guest memory. A run marks some pages, and a reset restores them."></div>
+    <div class="status" aria-live="off"><span id="phase">run 1</span><span id="verdict"></span></div>
+    <label><input type="checkbox" id="skip"> Leave out one step of the reset</label>
+  </div>
+</header>
+
+<section id="reset">
+  <h2>Only what changed is copied back</h2>
+  <p>After the snapshot all guest memory is read-only. The first store to a page stops the guest for a moment, and the page is noted. A reset restores the noted pages, the caches that could still hold old code or address translations, and every register.</p>
+  <picture class="diagram">
+    <source srcset="reset-dark.svg" media="(prefers-color-scheme: dark)">
+    <img src="reset-light.svg" alt="Snapshot: copy RAM and registers. Run: note each page that is written. Reset: copy those pages back, clear caches, restore registers. Then the next input runs." width="960" height="330">
+  </picture>
+</section>
+
+<section id="audit">
+  <h2>The audit found what 100 passing tests had missed</h2>
+  <p>noresidue runs random programs that write to registers, memory, code and page tables. After each reset it compares everything the next run can see with a VM in which nothing else ever ran. In its own reset it found that a guest could still read memory through the page tables of the run before.</p>
+  <div class="facts">
+    <div><h3>10,000 programs</h3><p>With 135 system registers, all of RAM, the instruction cache and the TLB compared after each one.</p></div>
+    <div><h3>It audits itself</h3><p>A self-test leaves out one step of the reset at a time. On an M1 the audit catches all 108 steps whose absence a guest can notice.</p></div>
+    <div><h3>It works on other VMMs</h3><p>Anything that can write, read, run, snapshot, reset and list its registers can be <a href="https://github.com/dibun75/noresidue/blob/main/docs/auditing-a-vmm.md">audited the same way</a>.</p></div>
+  </div>
+</section>
+
+<section id="chips">
+  <h2>Results by chip</h2>
+  <p>Registers and caches differ between chips, so a result counts for one chip and one version of macOS. If you have another one, <a href="https://github.com/dibun75/noresidue/blob/main/CONTRIBUTING.md">your report</a> is the most useful contribution there is.</p>
+  <div class="table"><table>
+    <thead><tr><th>Chip</th><th>macOS</th><th>Random programs</th><th>Result</th></tr></thead>
+    <tbody><tr><td>Apple M1</td><td>27.3</td><td>10,000</td><td><a href="https://github.com/dibun75/noresidue/blob/main/reports/apple-m1-macos-27.3.md">No residue</a></td></tr></tbody>
+  </table></div>
+</section>
+
+<section id="fuzz">
+  <h2>Fuzz C code at full speed</h2>
+  <p>Give it a function that takes bytes. Every input runs in a clean machine, on all cores, with memory errors caught where they happen. This is stb_image 2.08, a release from 2015 with bugs that were fixed since.</p>
+  <video controls muted playsinline preload="metadata" poster="demo.png" src="demo.mp4"></video>
+  <div class="facts">
+    <div><h3>Finds the way in</h3><p>It learns signatures and lengths from the comparisons the code makes, without a dictionary.</p></div>
+    <div><h3>Reports you can act on</h3><p>The kind of error, the function and the line. Each input is shrunk, then confirmed in a new VM.</p></div>
+    <div><h3>Shows what it missed</h3><p>A web page marks every line that ran and every line that never did. <a href="coverage.html">See the one for stb_image</a>.</p></div>
+  </div>
+</section>
+
+<section id="start">
+  <h2>Run it on your Mac</h2>
+  <p>You need an Apple Silicon Mac with macOS 15 or later, Rust, and the Xcode command line tools.</p>
+<pre tabindex="0"><code>git clone https://github.com/dibun75/noresidue &amp;&amp; cd noresidue
+cargo run --release -p noresidue-cli -- audit</code></pre>
+  <p>To fuzz the example:</p>
+<pre tabindex="0"><code>sh targets/build.sh --asan targets/stb_image
+cargo run --release -p noresidue-cli -- fuzz --target targets/stb_image/target-asan.elf \
+    --corpus targets/stb_image/seeds --iters 1000000 --jobs 0 --tui</code></pre>
+  <p>It runs bare-metal code only and will not boot Linux. The <a href="https://github.com/dibun75/noresidue#readme">README</a> has the limits, the benchmarks and the design.</p>
+</section>
+
+<footer>MIT or Apache-2.0. <a href="https://github.com/dibun75/noresidue/blob/main/FINDINGS.md">Everything the hardware taught us</a>, with commands to reproduce it.</footer>
+</div>
+<script>
+// An illustration, not a VM: pages get dirty, a reset cleans them.
+const box = document.getElementById('pages'), phase = document.getElementById('phase');
+const verdict = document.getElementById('verdict'), skip = document.getElementById('skip');
+const pages = Array.from({ length: 96 }, () => box.appendChild(document.createElement('i')));
+const wait = ms => new Promise(done => setTimeout(done, ms));
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+async function show() {
+  for (let run = 1; ; run++) {
+    pages.forEach(page => page.classList.remove('back'));
+    phase.textContent = 'run ' + run;
+    verdict.textContent = '';
+    const start = Math.floor(Math.random() * 80), touched = new Set();
+    for (let n = 0; n < 14; n++) {
+      touched.add(n < 7 ? start + n : Math.floor(Math.random() * 96));
+    }
+    for (const n of touched) {
+      pages[n].classList.add('dirty');
+      if (!calm) await wait(90);
+    }
+    await wait(700);
+    phase.textContent = 'reset';
+    const missed = skip.checked;
+    const kept = missed ? [...touched][3] : -1;
+    pages.forEach((page, n) => {
+      if (n === kept || !page.classList.contains('dirty')) return;
+      page.classList.replace('dirty', 'back');
+    });
+    await wait(500);
+    phase.textContent = 'audit';
+    verdict.textContent = missed ? 'residue found' : 'no residue';
+    verdict.className = missed ? 'bad' : 'good';
+    await wait(calm ? 4000 : 1600);
+    pages.forEach(page => page.classList.remove('dirty'));
+  }
+}
+show();
+</script>
+</body>
+</html>

@@ -5,11 +5,12 @@
 //! that are new to everyone on to the other workers, on their standard input.
 //! Closing that ends the worker.
 
-use crate::fuzz::{Finding, Link};
+use crate::fuzz::{keep, Finding, Found, Link};
 use crate::stats::Stats;
 use crate::triage::Site;
 use std::collections::HashSet;
 use std::error::Error;
+use std::path::PathBuf;
 use std::io::{self, BufReader, BufWriter, Read, Stdout, Write};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::atomic::Ordering::Relaxed;
@@ -23,7 +24,7 @@ const REPORT_EVERY: Duration = Duration::from_millis(100);
 const COUNTERS: u8 = 1;
 /// Coverage points reached for the first time; the input that did.
 const COVERED: u8 = 2;
-/// Iteration, kind, pc and caller; the input.
+/// Iteration, kind, pc, caller and length of the label; the label and the input.
 const FOUND: u8 = 3;
 /// Nothing; an input from another worker.
 const INPUT: u8 = 4;
@@ -122,9 +123,10 @@ impl Link for Worker {
         send(&mut self.out, COVERED, points, input)
     }
 
-    fn found(&mut self, finding: Finding) -> io::Result<()> {
+    fn found(&mut self, finding: Finding, label: String) -> io::Result<()> {
         let Site { kind, pc, caller } = finding.site;
-        send(&mut self.out, FOUND, &[finding.iteration, kind as u64, pc, caller], &finding.input)
+        let words = [finding.iteration, kind as u64, pc, caller, label.len() as u64];
+        send(&mut self.out, FOUND, &words, &[label.as_bytes(), &finding.input].concat())
     }
 
     fn tick(&mut self, stats: &Stats) -> io::Result<()> {
@@ -147,6 +149,7 @@ impl Link for Worker {
 
 /// What the workers found together.
 struct Shared {
+    resume: Option<PathBuf>,
     covered: HashSet<u64>,
     seen: HashSet<Site>,
     findings: Vec<Finding>,
@@ -155,8 +158,8 @@ struct Shared {
     inboxes: Vec<Option<ChildStdin>>,
 }
 
-/// Fuzzes with `jobs` workers. Returns the findings and how many inputs were kept.
-pub fn run(jobs: u32, stats: &Stats) -> Result<(Vec<Finding>, usize), Box<dyn Error>> {
+/// Fuzzes with `jobs` workers, and keeps their useful inputs in `resume`.
+pub fn run(jobs: u32, resume: Option<PathBuf>, stats: &Stats) -> Result<Found, Box<dyn Error>> {
     let mut children = Vec::new();
     for worker in 0..jobs {
         let mut child = Command::new(std::env::current_exe()?);
@@ -165,6 +168,7 @@ pub fn run(jobs: u32, stats: &Stats) -> Result<(Vec<Finding>, usize), Box<dyn Er
         children.push(child.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?);
     }
     let shared = Mutex::new(Shared {
+        resume,
         covered: HashSet::new(),
         seen: HashSet::new(),
         findings: Vec::new(),
@@ -181,7 +185,7 @@ pub fn run(jobs: u32, stats: &Stats) -> Result<(Vec<Finding>, usize), Box<dyn Er
                 scope.spawn(move || {
                     let mut from = BufReader::new(stdout);
                     while let Some(message) = receive(&mut from)? {
-                        handle(worker, message, &mut lock(), stats);
+                        handle(worker, message, &mut lock(), stats)?;
                         if stats.stop.load(Relaxed) {
                             // Workers report often enough to notice it here.
                             lock().inboxes.fill_with(|| None);
@@ -202,15 +206,24 @@ pub fn run(jobs: u32, stats: &Stats) -> Result<(Vec<Finding>, usize), Box<dyn Er
     }
     result?;
     let shared = shared.into_inner().unwrap_or_else(PoisonError::into_inner);
-    Ok((shared.findings, shared.kept))
+    Ok(Found { findings: shared.findings, kept: shared.kept, covered: shared.covered })
 }
 
-fn handle(worker: usize, message: Message, shared: &mut Shared, stats: &Stats) {
+fn handle(
+    worker: usize,
+    message: Message,
+    shared: &mut Shared,
+    stats: &Stats,
+) -> io::Result<()> {
     match (message.tag, &message.words[..]) {
         (COUNTERS, changes) => {
             let counters: Vec<_> = stats.counters().collect();
             for [n, increase] in changes.as_chunks().0 {
                 counters[*n as usize].fetch_add(*increase, Relaxed);
+                // `execs` comes first.
+                if *n == 0 {
+                    stats.worker_execs[worker].fetch_add(*increase, Relaxed);
+                }
             }
             stats.push_serial(&message.bytes);
         }
@@ -219,9 +232,12 @@ fn handle(worker: usize, message: Message, shared: &mut Shared, stats: &Stats) {
             shared.covered.extend(points);
             stats.covered.store(shared.covered.len() as u64, Relaxed);
             if shared.covered.len() == before {
-                return;
+                return Ok(());
             }
             shared.kept += 1;
+            if let Some(dir) = &shared.resume {
+                keep(dir, &message.bytes)?;
+            }
             for (n, inbox) in shared.inboxes.iter_mut().enumerate() {
                 if let Some(inbox) = inbox.as_mut().filter(|_| n != worker) {
                     // Fails if that worker has finished already.
@@ -229,15 +245,17 @@ fn handle(worker: usize, message: Message, shared: &mut Shared, stats: &Stats) {
                 }
             }
         }
-        (FOUND, &[iteration, kind, pc, caller]) => {
+        (FOUND, &[iteration, kind, pc, caller, label]) => {
             let site = Site { kind: kind as usize, pc, caller };
             if shared.seen.insert(site) {
-                shared.findings.push(Finding::new(iteration, site, message.bytes));
-                stats.unique_findings.store(shared.findings.len() as u64, Relaxed);
+                let (label, input) = message.bytes.split_at(label as usize);
+                stats.push_crash(String::from_utf8_lossy(label).into_owned());
+                shared.findings.push(Finding::new(iteration, site, input.to_vec()));
             }
         }
         (tag, _) => unreachable!("message {tag} from our own program"),
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -268,6 +286,7 @@ mod tests {
             .flat_map(|(n, counter)| [n as u64, counter.load(Relaxed)])
             .collect();
         let mut shared = Shared {
+            resume: None,
             covered: HashSet::new(),
             seen: HashSet::new(),
             findings: Vec::new(),
@@ -276,17 +295,23 @@ mod tests {
         };
         for _ in 0..2 {
             let message = Message { tag: COUNTERS, words: changes.clone(), bytes: Vec::new() };
-            handle(0, message, &mut shared, &parent);
+            handle(0, message, &mut shared, &parent).unwrap();
         }
         assert_eq!(parent.execs.load(Relaxed), 10);
         assert_eq!(parent.reset.percentiles([50.0]), worker.reset.percentiles([50.0]));
         for (points, kept) in [(vec![4, 8], 1), (vec![8], 1), (vec![8, 12], 2)] {
-            handle(0, Message { tag: COVERED, words: points, bytes: Vec::new() }, &mut shared, &parent);
+            let message = Message { tag: COVERED, words: points, bytes: Vec::new() };
+            handle(0, message, &mut shared, &parent).unwrap();
             assert_eq!(shared.kept, kept);
         }
         for _ in 0..2 {
-            handle(0, Message { tag: FOUND, words: vec![7, 1, 2, 3], bytes: vec![9] }, &mut shared, &parent);
+            let words = vec![7, 1, 2, 3, 4];
+            let message = Message { tag: FOUND, words, bytes: b"what\x09".to_vec() };
+            handle(0, message, &mut shared, &parent).unwrap();
         }
         assert_eq!(shared.findings.len(), 1);
+        assert_eq!(shared.findings[0].input, [9]);
+        assert_eq!(parent.crashes(), ["what"]);
+        assert_eq!(parent.worker_execs[0].load(Relaxed), 10);
     }
 }

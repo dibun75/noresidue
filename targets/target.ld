@@ -14,6 +14,7 @@ SECTIONS {
         KEEP(*(.init_array))
         __init_end = .;
     } :data
+    __sancov_guards : { *(__sancov_guards) } :data
     .data : { *(.data .data.*) } :data
     .bss : { . = ALIGN(16); __bss_start = .; *(.bss .bss.* COMMON) . = ALIGN(4096); __bss_end = .; } :data
     . = ALIGN(0x4000);

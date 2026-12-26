@@ -1,21 +1,22 @@
 //! The fuzz loop: mutate, inject, run, classify, restore.
 
+use crate::compares::Patch;
 use crate::stats::{Stats, OUTCOMES};
 use crate::target::Target;
-use crate::triage::{outcome, site, triage, Site};
+use crate::triage::{describe_stop, outcome, site, triage, Site};
 use crate::workers::{self, Worker};
-use crate::{tui, FuzzArgs};
+use crate::{compares, coverage, tui, FuzzArgs};
 use noresidue_core::{ExitReason, RunLimits, Vm, VmConfig, VmError};
 use std::collections::HashSet;
 use std::error::Error;
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
-const MAX_INPUT: usize = 4096;
+pub const MAX_INPUT: usize = 4096;
 /// Far more than any input should need, so hitting it means a runaway guest.
 const MAX_EXITS: u64 = 100_000;
 /// Bounds memory if every crash looks new, such as one per wild jump.
@@ -75,7 +76,8 @@ pub trait Link {
     /// An input that another worker found worth keeping.
     fn received(&mut self) -> Option<Vec<u8>>;
     fn covered(&mut self, points: &[u64], input: &[u8]) -> io::Result<()>;
-    fn found(&mut self, finding: Finding) -> io::Result<()>;
+    /// `label` says what and where.
+    fn found(&mut self, finding: Finding, label: String) -> io::Result<()>;
     /// Called after every input.
     fn tick(&mut self, stats: &Stats) -> io::Result<()>;
     fn finish(&mut self, stats: &Stats) -> io::Result<()>;
@@ -85,8 +87,17 @@ pub trait Link {
 /// The only worker, in this process.
 struct Alone<'a> {
     stats: &'a Stats,
-    findings: Vec<Finding>,
-    kept: usize,
+    resume: Option<PathBuf>,
+    found: Found,
+}
+
+/// What the workers found together.
+#[derive(Default)]
+pub struct Found {
+    pub findings: Vec<Finding>,
+    /// Inputs that reached new code.
+    pub kept: usize,
+    pub covered: HashSet<u64>,
 }
 
 impl Link for Alone<'_> {
@@ -94,15 +105,19 @@ impl Link for Alone<'_> {
         None
     }
 
-    fn covered(&mut self, points: &[u64], _: &[u8]) -> io::Result<()> {
+    fn covered(&mut self, points: &[u64], input: &[u8]) -> io::Result<()> {
         self.stats.covered.fetch_add(points.len() as u64, Relaxed);
-        self.kept += 1;
+        self.found.covered.extend(points);
+        self.found.kept += 1;
+        if let Some(dir) = &self.resume {
+            keep(dir, input)?;
+        }
         Ok(())
     }
 
-    fn found(&mut self, finding: Finding) -> io::Result<()> {
-        self.findings.push(finding);
-        self.stats.unique_findings.store(self.findings.len() as u64, Relaxed);
+    fn found(&mut self, finding: Finding, label: String) -> io::Result<()> {
+        self.stats.push_crash(label);
+        self.found.findings.push(finding);
         Ok(())
     }
 
@@ -121,10 +136,9 @@ impl Link for Alone<'_> {
 
 struct Campaign {
     target: Target,
-    findings: Vec<Finding>,
+    found: Found,
     elapsed: Duration,
-    blocks: usize,
-    kept: usize,
+    blocks: Vec<u64>,
     jobs: u32,
 }
 
@@ -155,12 +169,18 @@ pub fn command(args: &FuzzArgs) -> Result<ExitCode, Box<dyn Error>> {
     }
     report(args, &stats, &campaign);
     if let Some(dir) = &args.save {
-        save(dir, &campaign.target, &campaign.findings)?;
+        save(dir, &campaign.target, &campaign.found.findings)?;
+    }
+    if let Some(file) = &args.coverage_html {
+        let Campaign { target, found, blocks, .. } = &campaign;
+        let page = coverage::page(target, blocks, &found.covered, &found.findings)
+            .ok_or("--coverage-html needs a target from targets/build.sh")?;
+        std::fs::write(file, page).map_err(|err| format!("{}: {err}", file.display()))?;
     }
     Ok(ExitCode::SUCCESS)
 }
 
-fn jobs(args: &FuzzArgs) -> io::Result<u32> {
+pub fn jobs(args: &FuzzArgs) -> io::Result<u32> {
     match args.jobs {
         0 => Ok(std::thread::available_parallelism()?.get() as u32),
         jobs => Ok(jobs),
@@ -176,21 +196,26 @@ fn read_target(args: &FuzzArgs) -> Result<Target, Box<dyn Error>> {
 
 fn fuzz(args: &FuzzArgs, stats: &Stats) -> Result<Campaign, Box<dyn Error>> {
     let target = read_target(args)?;
-    let blocks = if args.no_coverage { 0 } else { target.blocks().len() };
+    let blocks = if args.no_coverage { Vec::new() } else { target.blocks() };
+    if let Some(dir) = &args.resume {
+        std::fs::create_dir_all(dir)?;
+    }
     let jobs = jobs(args)?;
     let start = Instant::now();
-    let (mut findings, kept) = if jobs == 1 {
-        let mut alone = Alone { stats, findings: Vec::new(), kept: 0 };
+    let mut found = if jobs == 1 {
+        let resume = args.resume.clone();
+        let mut alone = Alone { stats, resume, found: Found::default() };
         fuzz_loop(args, &target, args.iters, args.seed, stats, &mut alone)?;
-        (alone.findings, alone.kept)
+        alone.found
     } else {
         // Better one complaint about a broken target than one from each worker.
         drop(target.boot(VmConfig::default(), Limits::new(args).boot)?);
-        workers::run(jobs, stats)?
+        workers::run(jobs, args.resume.clone(), stats)?
     };
     let elapsed = start.elapsed();
-    triage(&target, &mut findings, &Limits::new(args))?;
-    Ok(Campaign { target, findings, elapsed, blocks, kept, jobs })
+    stats.checking.store(true, Relaxed);
+    triage(&target, &mut found.findings, &Limits::new(args))?;
+    Ok(Campaign { target, found, elapsed, blocks, jobs })
 }
 
 /// The whole life of one worker process.
@@ -218,12 +243,20 @@ fn fuzz_loop(
         None if args.target.is_some() => vec![Vec::new()],
         None => vec![noresidue_guests::fuzz_seed_input()],
     };
+    let resumed = match &args.resume {
+        Some(dir) => read_inputs(dir)?,
+        None => Vec::new(),
+    };
+    // A run that continues must not try the inputs of the first one again.
+    let mut rng = Rng(seed ^ (resumed.len() as u64) << 40);
+    corpus.extend(resumed);
     let seeds = corpus.len() as u64;
+    // Changes to try, each to one input of the corpus.
+    let mut learned = Vec::new();
     let mut vm = target.boot(VmConfig::default(), limits.boot)?;
     let blocks = if args.no_coverage { Vec::new() } else { target.blocks() };
     vm.set_coverage_points(&blocks)?;
 
-    let mut rng = Rng(seed);
     let mut seen = HashSet::new();
     for iteration in 0..iterations {
         if link.is_stopped() {
@@ -236,6 +269,10 @@ fn fuzz_loop(
             input
         } else if iteration < seeds {
             corpus[iteration as usize].clone()
+        } else if !learned.is_empty() && rng.below(2) == 0 {
+            // Any of them, because one input alone can give thousands.
+            let (parent, patch): (usize, Patch) = learned.swap_remove(rng.below(learned.len()));
+            patch.apply(&corpus[parent])
         } else {
             mutate(&corpus[rng.below(corpus.len())], &mut rng)
         };
@@ -245,7 +282,8 @@ fn fuzz_loop(
         stats.outcomes[outcome(&exit)].fetch_add(1, Relaxed);
         stats.push_serial(vm.serial_output());
         let reached = vm.take_new_coverage();
-        if !reached.is_empty() {
+        let is_useful = !reached.is_empty();
+        if is_useful {
             if is_ours {
                 link.covered(&reached, &input)?;
             }
@@ -256,13 +294,22 @@ fn fuzz_loop(
         if !matches!(exit, ExitReason::Halted { .. }) && seen.len() < MAX_FINDINGS {
             let site = site(&vm, &exit)?;
             if seen.insert(site) {
-                link.found(Finding::new(iteration, site, input))?;
+                let place = site.location().map(|pc| target.place(pc)).unwrap_or_default();
+                // The address is in the final report, and here lines are short.
+                let place = place.split(" (").next().unwrap_or_default();
+                let label = format!("{} {place}", describe_stop(target, &vm, &exit)?);
+                link.found(Finding::new(iteration, site, input.clone()), label)?;
             }
         }
 
         let reset = Instant::now();
         vm.restore_snapshot()?;
         stats.reset.record(reset.elapsed());
+        if let Some(table) = target.compares.filter(|_| is_useful && is_ours && !args.no_compares) {
+            let parent = if iteration < seeds { iteration as usize } else { corpus.len() - 1 };
+            let patches = compares::learn(&mut vm, table, &input, limits.run)?;
+            learned.extend(patches.into_iter().map(|patch| (parent, patch)));
+        }
         stats.publish_telemetry(&vm.telemetry());
         stats.execs.fetch_add(1, Relaxed);
         link.tick(stats)?;
@@ -281,10 +328,34 @@ pub fn inject(vm: &mut Vm, input: &[u8]) -> Result<(), VmError> {
 }
 
 fn read_corpus(dir: &Path) -> Result<Vec<Vec<u8>>, Box<dyn Error>> {
+    let corpus = read_inputs(dir)?;
+    if corpus.is_empty() {
+        return Err(format!("{}: no inputs", dir.display()).into());
+    }
+    Ok(corpus)
+}
+
+/// Adds an input to the directory for the next run.
+pub fn keep(dir: &Path, input: &[u8]) -> io::Result<()> {
+    let hash = input.iter().fold(0xcbf2_9ce4_8422_2325, |hash: u64, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+    });
+    let path = dir.join(format!("{hash:016x}"));
+    if path.exists() {
+        return Ok(());
+    }
+    // Other workers may be reading the directory, and must not see half a file.
+    let unfinished = dir.join(".unfinished");
+    std::fs::write(&unfinished, input)?;
+    std::fs::rename(unfinished, path)
+}
+
+fn read_inputs(dir: &Path) -> Result<Vec<Vec<u8>>, Box<dyn Error>> {
     let mut paths = Vec::new();
     for entry in std::fs::read_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))? {
         let path = entry?.path();
-        if path.is_file() {
+        let is_hidden = path.file_name().is_some_and(|name| name.as_encoded_bytes()[0] == b'.');
+        if path.is_file() && !is_hidden {
             paths.push(path);
         }
     }
@@ -294,9 +365,6 @@ fn read_corpus(dir: &Path) -> Result<Vec<Vec<u8>>, Box<dyn Error>> {
     for path in paths {
         let input = std::fs::read(path)?;
         corpus.push(input[..input.len().min(MAX_INPUT)].to_vec());
-    }
-    if corpus.is_empty() {
-        return Err(format!("{}: no inputs", dir.display()).into());
     }
     Ok(corpus)
 }
@@ -329,9 +397,9 @@ fn report(args: &FuzzArgs, stats: &Stats, campaign: &Campaign) {
     if let Some([p50, p95, p99]) = stats.reset.percentiles([50.0, 95.0, 99.0]) {
         println!("reset latency: p50 {p50:.1} us, p95 {p95:.1} us, p99 {p99:.1} us");
     }
-    if campaign.blocks > 0 {
+    if !campaign.blocks.is_empty() {
         let covered = stats.covered.load(Relaxed);
-        println!("coverage: {covered} of {} blocks, {} inputs kept", campaign.blocks, campaign.kept);
+        println!("coverage: {covered} of {} blocks, {} inputs kept", campaign.blocks.len(), campaign.found.kept);
     }
     println!("\noutcomes");
     for (name, count) in OUTCOMES.iter().zip(&stats.outcomes) {
@@ -344,7 +412,7 @@ fn report(args: &FuzzArgs, stats: &Stats, campaign: &Campaign) {
     for (class, name, count) in exit_table(stats) {
         println!("  {class:<5} {name:<24} {count:>10}");
     }
-    let findings = &campaign.findings;
+    let findings = &campaign.found.findings;
     let confirmed = findings.iter().filter(|f| f.is_confirmed()).count();
     println!("\n{confirmed} unique crashes, each seen again in a new VM");
     for f in findings.iter().take(40) {
@@ -357,10 +425,7 @@ fn report(args: &FuzzArgs, stats: &Stats, campaign: &Campaign) {
         };
         let at = match f.site.location() {
             None => String::new(),
-            Some(pc) => match campaign.target.function_at(pc) {
-                None => format!(", pc {pc:#x}"),
-                Some(function) => format!("\n            in {function} ({pc:#x})"),
-            },
+            Some(pc) => format!("\n            {}", campaign.target.place(pc)),
         };
         println!("  #{:<8} {}{at}{verdict}", f.iteration, f.what);
         let was = match f.original_len {
@@ -385,7 +450,7 @@ pub fn exit_table(stats: &Stats) -> [(&'static str, &'static str, u64); 4] {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    const SHOWN: usize = 48;
+    const SHOWN: usize = 32;
     let mut out = String::new();
     for byte in bytes.iter().take(SHOWN) {
         let _ = write!(out, "{byte:02x}");

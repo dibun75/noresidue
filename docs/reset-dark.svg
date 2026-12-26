@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 330" width="960" height="330" role="img" aria-label="A snapshot copies RAM and registers. A run marks the pages it writes. A reset copies only those back, then the next run starts." font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+<defs><marker id="a" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 8 4 0 8z" fill="#8d9a93"/></marker></defs>
+<rect width="960" height="330" rx="12" fill="#121614"/>
+<text x="45" y="50" font-size="20" font-weight="650" fill="#dfe5e1">Snapshot</text>
+<rect x="45" y="70" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="75" y="70" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="105" y="70" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="135" y="70" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="165" y="70" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="195" y="70" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="225" y="70" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="255" y="70" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="45" y="100" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="75" y="100" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="105" y="100" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="135" y="100" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="165" y="100" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="195" y="100" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="225" y="100" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="255" y="100" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="45" y="130" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="75" y="130" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="105" y="130" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="135" y="130" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="165" y="130" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="195" y="130" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="225" y="130" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="255" y="130" width="25" height="25" rx="3" fill="#252c28"/>
+<text x="45" y="188" font-size="15" fill="#8d9a93">Copy RAM and all registers.</text>
+<text x="45" y="209" font-size="15" fill="#8d9a93">Make every page read-only.</text>
+<path d="M292 112h52" stroke="#8d9a93" stroke-width="2" fill="none" marker-end="url(#a)"/>
+<text x="360" y="50" font-size="20" font-weight="650" fill="#dfe5e1">Run</text>
+<rect x="360" y="70" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="390" y="70" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="420" y="70" width="25" height="25" rx="3" fill="#e0a04a"/>
+<rect x="450" y="70" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="480" y="70" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="510" y="70" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="540" y="70" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="570" y="70" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="360" y="100" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="390" y="100" width="25" height="25" rx="3" fill="#e0a04a"/>
+<rect x="420" y="100" width="25" height="25" rx="3" fill="#e0a04a"/>
+<rect x="450" y="100" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="480" y="100" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="510" y="100" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="540" y="100" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="570" y="100" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="360" y="130" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="390" y="130" width="25" height="25" rx="3" fill="#e0a04a"/>
+<rect x="420" y="130" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="450" y="130" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="480" y="130" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="510" y="130" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="540" y="130" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="570" y="130" width="25" height="25" rx="3" fill="#252c28"/>
+<text x="360" y="188" font-size="15" fill="#8d9a93">The first store to a page stops the</text>
+<text x="360" y="209" font-size="15" fill="#8d9a93">guest. Note the page, let it go on.</text>
+<path d="M607 112h52" stroke="#8d9a93" stroke-width="2" fill="none" marker-end="url(#a)"/>
+<text x="675" y="50" font-size="20" font-weight="650" fill="#dfe5e1">Reset</text>
+<rect x="675" y="70" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="705" y="70" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="735" y="70" width="25" height="25" rx="3" fill="#252c28" stroke="#58c48d" stroke-width="2.5"/>
+<rect x="765" y="70" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="795" y="70" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="825" y="70" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="855" y="70" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="885" y="70" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="675" y="100" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="705" y="100" width="25" height="25" rx="3" fill="#252c28" stroke="#58c48d" stroke-width="2.5"/>
+<rect x="735" y="100" width="25" height="25" rx="3" fill="#252c28" stroke="#58c48d" stroke-width="2.5"/>
+<rect x="765" y="100" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="795" y="100" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="825" y="100" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="855" y="100" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="885" y="100" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="675" y="130" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="705" y="130" width="25" height="25" rx="3" fill="#252c28" stroke="#58c48d" stroke-width="2.5"/>
+<rect x="735" y="130" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="765" y="130" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="795" y="130" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="825" y="130" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="855" y="130" width="25" height="25" rx="3" fill="#252c28"/>
+<rect x="885" y="130" width="25" height="25" rx="3" fill="#252c28"/>
+<text x="675" y="188" font-size="15" fill="#8d9a93">Copy back only the noted pages.</text>
+<text x="675" y="209" font-size="15" fill="#8d9a93">Clear cached code and translations.</text>
+<text x="675" y="230" font-size="15" fill="#8d9a93">Write all registers back.</text>
+<path d="M792 246v24q0 10 -10 10H487q-10 0 -10 -10V222" stroke="#58c48d" stroke-width="2" fill="none"/>
+<path d="M471 230l6 -9 6 9z" fill="#58c48d"/>
+<text x="634.5" y="303" font-size="15" text-anchor="middle" fill="#58c48d">next input, in microseconds</text>
+</svg>

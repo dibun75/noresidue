@@ -43,11 +43,14 @@ compile() { # <file> <flags>
         -fno-stack-protector -fno-pic -O1 -g0 -I "$here/include" ${CFLAGS:-} \
         "$@" -c "$source" -o "$objects/$n.o"
 }
-for source in "$here/crt0.S" "$here/libc.c" $runtime; do
+for source in "$here/crt0.S" "$here/libc.c" "$here/compares.c" $runtime; do
     compile "$source" ${asan:+-DNORESIDUE_ASAN}
 done
-for source in "$dir"/*.c; do
-    compile "$source" $asan
+# Absolute, so that a report finds the source again. DWARF 4 is what it reads.
+# The compiler ignores trace-cmp without some kind of coverage; func is the least.
+for source in "$(cd "$dir" && pwd)"/*.c; do
+    compile "$source" -gline-tables-only -gdwarf-4 \
+        -fsanitize-coverage=func,trace-pc-guard,trace-cmp $asan
 done
 "$lld" $shadow -T "$here/target.ld" "$objects"/*.o -o "$dir/$name"
 echo "$dir/$name"

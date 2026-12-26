@@ -7,13 +7,13 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn build_with_asan(target: &str) -> PathBuf {
+fn build(target: &str, asan: bool) -> PathBuf {
     let dir = root().join("targets").join(target);
     let mut script = Command::new("sh");
-    script.arg(root().join("targets/build.sh")).arg("--asan").arg(&dir);
+    script.arg(root().join("targets/build.sh")).args(asan.then_some("--asan")).arg(&dir);
     let output = script.output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    dir.join("target-asan.elf")
+    dir.join(if asan { "target-asan.elf" } else { "target.elf" })
 }
 
 fn noresidue(args: &[&str]) -> Output {
@@ -52,7 +52,7 @@ impl Drop for TempDir {
 
 #[test]
 fn sanitizer_reports_planted_bugs_and_nothing_else() {
-    let target = build_with_asan("planted_bugs");
+    let target = build("planted_bugs", true);
     let dir = TempDir::new("planted");
     let input = dir.0.join("input");
     let run = |bytes: &[u8]| {
@@ -86,8 +86,39 @@ fn sanitizer_reports_planted_bugs_and_nothing_else() {
         assert!(correct.contains("halted, code 0x0"), "{bug}, correct: {correct}");
         let wrong = run(&[bug as u8, b'!', 0, 0, 0, 0, 0, 0]);
         assert!(wrong.contains(expected), "{bug}: {wrong}");
-        assert!(wrong.contains(" in run+0x"), "{bug}: {wrong}");
+        // Code shared by several lines has none of its own, as for `r`.
+        let place = if bug == 'r' { " in run+0x" } else { " in run, fuzz.c:" };
+        assert!(wrong.contains(place), "{bug}: {wrong}");
     }
+}
+
+#[test]
+fn values_are_learned_from_comparisons() {
+    let dir = TempDir::new("magic");
+    let resume = dir.0.join("resume");
+    let page = dir.0.join("coverage.html");
+    for asan in [false, true] {
+        let target = build("magic_values", asan);
+        let args = [
+            "fuzz", "--target", target.to_str().unwrap(), "--iters", "30000",
+            "--resume", resume.to_str().unwrap(), "--coverage-html", page.to_str().unwrap(),
+        ];
+        let report = stdout(&noresidue(&args));
+        // The second time around, the first run's inputs lead there at once.
+        assert!(report.contains("1 unique crashes"), "{report}");
+        assert!(report.contains("abort called\n            in LLVMFuzzerTestOneInput, fuzz.c:17 "), "{report}");
+        assert!(report.contains("input 7f4d414749430d0a261226206f70656ebeef0000 (20 bytes"), "{report}");
+        let html = std::fs::read_to_string(&page).unwrap();
+        assert!(html.contains("<h1>100% of lines reached</h1>"));
+        assert!(html.contains("<code>fuzz.c</code>") && !html.contains(env!("CARGO_MANIFEST_DIR")));
+        assert!(html.contains("<span id=\"f1-17\" data-n=\"17\" class=\"c\">    abort();"));
+        std::fs::remove_file(&page).unwrap();
+    }
+    assert!(std::fs::read_dir(&resume).unwrap().count() > 5);
+
+    let target = build("magic_values", false);
+    let args = ["fuzz", "--target", target.to_str().unwrap(), "--iters", "30000", "--no-compares"];
+    assert!(stdout(&noresidue(&args)).contains("\n0 unique crashes"));
 }
 
 #[test]

@@ -115,6 +115,8 @@ void __asan_register_globals(struct global *globals, size_t n) {
 
 void __asan_unregister_globals(struct global *globals, size_t n) { (void)globals, (void)n; }
 void __asan_handle_no_return(void) {}
+void __asan_before_dynamic_init(const char *module) { (void)module; }
+void __asan_after_dynamic_init(void) {}
 
 #define SET_SHADOW(byte) \
     void __asan_set_shadow_##byte(unsigned char *shadow, size_t n) { fill(shadow, 0x##byte, n); }

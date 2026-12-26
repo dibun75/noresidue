@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<!-- The source of preview.png, 1280 by 640. Render it with
+     chrome --headless --window-size=1280,640 --screenshot=site/preview.png site/preview.html -->
+<meta charset="utf-8">
+<style>
+body { margin: 0; width: 1280px; height: 640px; background: #121614; color: #dfe5e1; font-family: system-ui; display: flex; align-items: center; overflow: hidden; }
+div { padding-left: 80px; width: 690px; flex: none; }
+b { font: 600 34px ui-monospace, Menlo; color: #58c48d; }
+h1 { font-size: 62px; line-height: 1.1; letter-spacing: -0.025em; margin: 26px 0 26px; }
+p { font-size: 27px; line-height: 1.4; color: #94a19a; margin: 0; }
+section { display: grid; grid-template-columns: repeat(9, 52px); gap: 10px; margin-left: 50px; }
+i { height: 52px; border-radius: 7px; background: #252c28; }
+.d { background: #e0a04a; } .c { box-shadow: inset 0 0 0 3px #58c48d; }
+</style>
+<div><b>noresidue</b><h1>Reset a microVM in microseconds. Then check that nothing stayed.</h1><p>Snapshots, audits and fuzzing on Apple Silicon</p></div>
+<section></section>
+<script>
+const clean = [12, 13, 14, 29, 38, 39, 57, 66], dirty = [15, 16, 33, 51, 52, 69, 78];
+document.querySelector('section').innerHTML = Array.from({ length: 90 }, (_, n) =>
+  `<i class="${dirty.includes(n) ? 'd' : clean.includes(n) ? 'c' : ''}"></i>`).join('');
+</script>

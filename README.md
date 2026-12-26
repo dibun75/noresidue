@@ -3,6 +3,7 @@
 [![CI](https://github.com/dibun75/noresidue/actions/workflows/ci.yml/badge.svg)](https://github.com/dibun75/noresidue/actions/workflows/ci.yml)
 
 **A snapshot-and-reset microVM for Apple Silicon that checks its own reset.**
+[Website](https://dibun75.github.io/noresidue/)
 
 Fuzzers and sandboxes run untrusted code, then reset a VM instead of starting a new one. That is fast,
 and correct only if nothing survives the reset: no register, no cached address translation, no stale
@@ -22,7 +23,7 @@ The audit is worth having because it was right about us. noresidue had 100 passi
 for this very problem, when the audit showed that a guest could still read memory through the page
 tables of the run before it ([finding 6](FINDINGS.md)).
 
-![noresidue --help, then a fuzz run in the dashboard](docs/demo.gif)
+![Fuzzing stb_image on all cores in the dashboard, then the crash reports](docs/demo.gif)
 
 ## Quickstart
 
@@ -68,17 +69,23 @@ cargo run --release -p noresidue-cli -- fuzz --target targets/stb_image/target-a
 ```
 
 ```
-  #24652    heap-buffer-overflow, write of 1 byte at 0x4004c050
-            in stbi__psd_load+0xa74 (0x40022d78)
-            input 384250530001000000000000000300000004... (65 bytes, shrunk from 147)
+  #4218     heap-buffer-overflow, write of 1 byte at 0x40054050
+            in stbi__psd_load, stb_image.h:5189 (0x400243cc)
+            input 3842505300010000000000000003000000040000000400080003000000000000... (65 bytes, shrunk from 88)
 ```
 
 - **Memory errors** are caught where they happen, by AddressSanitizer: accesses outside heap blocks,
   stack variables, globals and the input, use after free and after scope, and bad calls to `free`.
-  Leave out `--asan` to fuzz the plain code, 1.3 to 2 times as fast.
+  Leave out `--asan` to fuzz the plain code, about twice as fast.
+- **It finds the way in:** the values that the code compares with the input, such as signatures,
+  lengths and keywords, are put into the input. No dictionary is needed.
+- **Nothing is lost:** `--resume DIR` keeps the inputs that reached new code, and the next run starts
+  from them.
+- **What was missed:** `--coverage-html FILE` writes a page with every line that ran and every line that
+  did not ([example](https://dibun75.github.io/noresidue/coverage.html)).
 - **All cores:** `--jobs 0` starts one process per core, which share the inputs that reach new code.
 
-- **Coverage** comes from one-shot breakpoints, so the code needs no instrumentation. A block costs one
+- **Coverage** comes from one-shot breakpoints, so it needs no instrumentation and works on any ELF. A block costs one
   exit the first time it runs and nothing afterwards.
 - **Every crash is shrunk**, by removing bytes for as long as it still happens at the same place, and
   **confirmed** before it is reported: in a new VM, and once more after a reset.
@@ -87,12 +94,11 @@ cargo run --release -p noresidue-cli -- fuzz --target targets/stb_image/target-a
 The build script needs `ld.lld`, which comes with Rust from rustup. With Homebrew's Rust, run
 `brew install lld` first.
 
-The example is stb_image 2.08, from 2015, chosen for its known bugs. A million inputs find 4 crash
-sites in the plain build and 11 with `--asan`. All of them also fail on macOS itself, under Apple's
+The example is stb_image 2.08, from 2015, chosen for its known bugs. A million inputs find 3 crash
+sites in the plain build and 17 with `--asan`. All of them also fail on macOS itself, under Apple's
 AddressSanitizer ([finding 15](FINDINGS.md)).
 
-Limits: single-threaded code, no operating system, a very small libc, and 16 MiB of RAM. A crash
-report names the function but not the line.
+Limits: single-threaded code, no operating system, a very small libc, and 16 MiB of RAM.
 
 ## How it compares
 
@@ -108,28 +114,19 @@ own documentation and code, as of December 2026.
 
 ## How a reset works
 
-```
- host process (EL0)                                  guest (EL1)
-┌──────────────────────────────────────┐           ┌───────────────────────────────┐
-│ noresidue-cli, -audit, -bench        │           │ code, stack, data             │
-│      └──────────┬─┘                  │           │                               │
-│          noresidue-core              │  hv_vcpu  │ RAM   0x4000_0000  16 MiB     │
-│  Vm::run ── exit decoding ───────────┼── _run ──▶│       0x4010_0000  fuzz input │
-│  watchdog thread ── hv_vcpus_exit    │           │                               │
-│                                      │◀─ exits ──┤ HVC #1 halt  #2 snap  #3 panic│
-│  baseline RAM + registers            │           │ UART  0x0900_0000  (unmapped) │
-│  dirty-page list                     │           │ everything else: unmapped     │
-└───────────────┬──────────────────────┘           └───────────────┬───────────────┘
-                │ hv_vm_protect                                    │ store
-                ▼                                                  ▼
-┌──────────────────────────────────────────────────────────────────────────────────┐
-│ stage-2 tables (Hypervisor.framework, EL2)                                       │
-│   snapshot:     all RAM becomes R+X                                              │
-│   first store:  data abort ─▶ mark page dirty, make it R+W+X, retry the store    │
-│   restore:      copy dirty pages back, invalidate I-cache, R+X once per extent,  │
-│                 flush the guest's TLB, write every register back                 │
-└──────────────────────────────────────────────────────────────────────────────────┘
-```
+<picture>
+  <source srcset="docs/reset-dark.svg" media="(prefers-color-scheme: dark)">
+  <img src="docs/reset-light.svg" alt="Snapshot: copy RAM and registers. Run: note each page that is written. Reset: copy those pages back, clear caches, restore registers. Then the next input runs.">
+</picture>
+
+- **Snapshot:** RAM and registers are copied, and `hv_vm_protect` makes all RAM read-only for the guest.
+- **First store to a page:** a data abort. The page goes on the dirty list and becomes writable, and the
+  store is tried again.
+- **Reset:** the dirty pages are copied back and protected again, with one call for each run of
+  neighbours. The instruction cache is invalidated, the guest's TLB is flushed, and every register is
+  written back.
+- **Everything outside RAM is unmapped**, including the UART, which is how the host sees its writes.
+  `HVC #1` halts, `#2` asks for the snapshot, `#3` reports a panic.
 
 The exact contract is in [SPEC.md](SPEC.md). The specification the project started from is
 [ADR-001](docs/ADR-001-initial-spec.md), from when the project was called hvsnap.
@@ -171,12 +168,12 @@ Apple M1, macOS 27.3, 64 MiB guest, on battery with other programs open (load av
 | Fuzzing the built-in parser, one process, no coverage | 38,651 execs/s |
 
 Fuzzing stb_image with several processes, in execs/s. Each is the median of seeds 1 to 3 with 60,000
-inputs per process, on mains power (load average 2.5). The M1 has four fast and four slow cores.
+inputs per process, on mains power (load average 3.6). The M1 has four fast and four slow cores.
 
 | Processes | 1 | 2 | 4 | 8 |
 |---|---|---|---|---|
-| Plain | 34,595 | 50,718 | 110,076 | 151,057 |
-| With `--asan` | 19,884 | 36,507 | 58,598 | 78,297 |
+| Plain | 25,258 | 51,354 | 91,294 | 121,341 |
+| With `--asan` | 15,644 | 29,616 | 44,856 | 51,885 |
 
 Contiguous pages are restored with one protection call, scattered pages (every second one) with one
 call each. They are the best and the worst case. This run found no crossover with a full copy for
@@ -211,7 +208,8 @@ cache or branch predictor side channels.
 | `crates/noresidue-cli` | The `noresidue` command |
 | `crates/noresidue-guests` | A small assembler and the built-in guests |
 | `crates/noresidue-bench` | Benchmarks and the report |
-| `targets/` | Start-up code, libc and AddressSanitizer runtime for C targets, and two examples |
+| `targets/` | Start-up code, libc and AddressSanitizer runtime for C targets, and three of them |
+| `site/` | The website |
 | `tests/adversarial.rs` | Hostile guests against the core |
 | `reports/` | Audit results by chip |
 

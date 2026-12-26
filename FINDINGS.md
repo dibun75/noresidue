@@ -248,21 +248,26 @@ Consequence: a guest can tell which kind of core it runs on.
 
 ## 15. Fuzzing a real C library: stb_image 2.08
 
-An old release, from 2015, chosen because it has known bugs. One million inputs take under a minute at
-24,000 per second. They reach about 2,100 of 3,318 blocks and end at the same four crash sites
-with seeds 1 and 2: assertions in `stbi__extend_receive` (inlined in two places),
-`stbi__create_png_image_raw` and `stbi__convert_format`. All of them also fail in a normal macOS build.
-Under AddressSanitizer the last one is a heap buffer overflow. These say nothing about current
-releases.
+An old release, from 2015, chosen because it has known bugs. These results say nothing about current
+releases. With one million inputs from seed 1:
 
-Built with `--asan`, the same number of inputs from seed 1 ends at 11 crash sites: 3 assertions, and 8
-memory errors that the plain build ran past, in the heap, the stack and a global table. The
-sanitizer's runtime is ours, so each saved input, 15 from both builds, was also run on macOS under
-Apple's AddressSanitizer. All 15 fail there too, and all 8 memory errors are of the same kind.
+| Build | Time | Crash sites |
+|---|---|---|
+| plain | 37 s | 3, all of them failed assertions |
+| `--asan` | 63 s | 17: 2 failed assertions and 15 memory errors in the heap, the stack and a global table |
 
-Two mistakes on the way:
+The sanitizer's runtime and the line table reader are ours, so each of the 20 saved inputs was also run
+on macOS under Apple's AddressSanitizer. All of them fail there too. For the 15 memory errors it names the
+same kind of error and the same line.
+
+Learning from comparisons is worth it even with good inputs to start from. With `--asan`, 300,000 inputs
+and seeds 1 to 3 it found 15, 9 and 9 crash sites, and 11, 6 and 6 with `--no-compares`.
+
+Mistakes on the way:
 - All failed assertions stop at the same `HVC`, so they counted as one crash. The caller in `X30` is
   now part of a crash's identity.
+- The compiler ignores `-fsanitize-coverage=trace-cmp` without a word unless it is also asked for some
+  kind of coverage. The first measurement of learning compared it with itself.
 - Before crashes were grouped by location, the built-in parser with 4 planted bugs reported 108
   "unique" ones. It now reports 4.
 

@@ -1,0 +1,60 @@
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#f7f8f6, #121614);
+  --raised: light-dark(#ffffff, #1a201d);
+  --ink: light-dark(#1b211e, #dfe5e1);
+  --quiet: light-dark(#5a6660, #94a19a);
+  --rule: light-dark(#dde2de, #2b332f);
+  --page: light-dark(#e2e7e3, #252c28);
+  --clean: light-dark(#16794a, #58c48d);
+  --dirty: light-dark(#d98a1f, #e0a04a);
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+a { color: inherit; text-decoration-color: var(--clean); text-underline-offset: 3px; }
+a:hover { color: var(--clean); }
+:focus-visible { outline: 2px solid var(--clean); outline-offset: 3px; border-radius: 3px; }
+nav { display: flex; gap: 24px; padding: 22px 0; font-size: 15px; }
+nav b { font-family: var(--mono); margin-right: auto; }
+nav a { text-decoration: none; }
+h1 { font-size: clamp(34px, 5.6vw, 58px); line-height: 1.08; letter-spacing: -0.025em; margin: 0 0 20px; text-wrap: balance; }
+h2 { font-size: clamp(25px, 3.4vw, 34px); line-height: 1.2; letter-spacing: -0.015em; margin: 0 0 14px; text-wrap: balance; }
+p { margin: 0 0 16px; max-width: 64ch; }
+.lead { font-size: 19px; color: var(--quiet); }
+section { padding: 72px 0 0; }
+.hero { display: grid; grid-template-columns: 1fr 1fr; gap: 56px; align-items: center; padding: 44px 0 0; }
+.buttons { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 28px; }
+.button, button { font: inherit; font-size: 16px; padding: 10px 18px; border-radius: 8px; border: 1px solid var(--rule); background: var(--raised); color: var(--ink); text-decoration: none; cursor: pointer; }
+.button.main { background: var(--clean); border-color: var(--clean); color: var(--paper); }
+.button.main:hover { color: var(--paper); filter: brightness(1.08); }
+.machine { background: var(--raised); border: 1px solid var(--rule); border-radius: 14px; padding: 20px; }
+.pages { display: grid; grid-template-columns: repeat(12, 1fr); gap: 5px; }
+.pages i { aspect-ratio: 1; border-radius: 3px; background: var(--page); transition: background 0.15s, box-shadow 0.4s; }
+.pages .dirty { background: var(--dirty); }
+.pages .back { box-shadow: inset 0 0 0 2px var(--clean); }
+.status { display: flex; justify-content: space-between; gap: 16px; margin: 16px 0 4px; font: 14px/1.5 var(--mono); }
+.status .bad { color: var(--dirty); }
+.status .good { color: var(--clean); }
+.machine label { display: flex; gap: 10px; align-items: center; font-size: 15px; color: var(--quiet); cursor: pointer; padding-top: 10px; }
+.machine input { accent-color: var(--dirty); width: 17px; height: 17px; }
+pre { font: 14px/1.6 var(--mono); background: var(--raised); border: 1px solid var(--rule); border-radius: 10px; padding: 16px 18px; overflow-x: auto; margin: 0 0 20px; }
+code { font-family: var(--mono); font-size: 0.92em; }
+video, .diagram img { width: 100%; height: auto; display: block; border-radius: 12px; border: 1px solid var(--rule); }
+.facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 32px; margin-top: 32px; }
+.facts h3 { font-size: 18px; margin: 0 0 6px; }
+.facts p { color: var(--quiet); font-size: 16px; margin: 0; }
+.table { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 11px 16px 11px 0; border-bottom: 1px solid var(--rule); white-space: nowrap; }
+th { font-size: 14px; font-weight: 500; color: var(--quiet); }
+footer { margin-top: 88px; padding: 28px 0 48px; border-top: 1px solid var(--rule); color: var(--quiet); font-size: 15px; }
+@media (max-width: 800px) {
+  .hero { grid-template-columns: 1fr; gap: 36px; padding-top: 20px; }
+  .facts { grid-template-columns: 1fr; gap: 24px; }
+  nav { gap: 16px; }
+  section { padding-top: 56px; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .pages i { transition: none; } }

@@ -789,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "noresidue-audit"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "noresidue-core",
  "noresidue-guests",
@@ -797,7 +797,7 @@ dependencies = [
 
 [[package]]
 name = "noresidue-bench"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "noresidue-core",
  "noresidue-guests",
@@ -805,7 +805,7 @@ dependencies = [
 
 [[package]]
 name = "noresidue-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "crossterm",
@@ -817,11 +817,11 @@ dependencies = [
 
 [[package]]
 name = "noresidue-core"
-version = "0.2.0"
+version = "0.3.0"
 
 [[package]]
 name = "noresidue-guests"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "noresidue-core",
 ]

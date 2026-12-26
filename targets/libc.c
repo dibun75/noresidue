@@ -2,6 +2,7 @@
 // add AddressSanitizer checks to this file: a bug belongs to the caller.
 
 #include "asan.h"
+#include "compares.h"
 
 #define CHECK(p, n, access) asan_check(p, n, access, (uintptr_t)__builtin_return_address(0))
 
@@ -44,6 +45,7 @@ void *memset(void *to, int byte, size_t n) {
 int memcmp(const void *a, const void *b, size_t n) {
     CHECK(a, n, ASAN_READ);
     CHECK(b, n, ASAN_READ);
+    compares_bytes(a, b, n, 0);
     const unsigned char *x = a, *y = b;
     for (; n--; x++, y++)
         if (*x != *y) return *x - *y;
@@ -63,6 +65,7 @@ static int compare(const char *a, const char *b, size_t n, uintptr_t caller) {
     for (; n--; a++, b++) {
         asan_check(a, 1, ASAN_READ, caller);
         asan_check(b, 1, ASAN_READ, caller);
+        if (*a != *b) compares_bytes(a, b, n + 1, 1);
         if (*a != *b || !*a) return (unsigned char)*a - (unsigned char)*b;
     }
     return 0;

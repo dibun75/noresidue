@@ -1,5 +1,6 @@
 //! Guest programs: built-in, raw binary or ELF.
 
+use crate::lines::Lines;
 use noresidue_core::{ExitReason, RunLimits, Vm, VmConfig, RAM_BASE};
 use std::collections::BTreeSet;
 use std::error::Error;
@@ -13,6 +14,9 @@ pub struct Target {
     symbols: Vec<(u64, String)>,
     /// Where the shadow of address 0 would be, if built with AddressSanitizer.
     shadow: Option<u64>,
+    /// Where `targets/compares.c` records comparisons.
+    pub compares: Option<u64>,
+    lines: Lines,
 }
 
 struct Segment {
@@ -29,6 +33,8 @@ impl Target {
             segments: vec![Segment { ipa: RAM_BASE, bytes: code, executable: true }],
             symbols: Vec::new(),
             shadow: None,
+            compares: None,
+            lines: Lines::default(),
         }
     }
 
@@ -37,6 +43,46 @@ impl Target {
         let next = self.symbols.partition_point(|(ipa, _)| *ipa <= pc);
         let (ipa, name) = self.symbols[..next].last()?;
         self.is_code(pc).then(|| format!("{name}+{:#x}", pc - ipa))
+    }
+
+    pub fn line_at(&self, pc: u64) -> Option<(&Path, u32)> {
+        self.lines.at(pc)
+    }
+
+    /// Where an instruction is, in as much detail as the target allows.
+    pub fn place(&self, pc: u64) -> String {
+        let line = self.line_at(pc).map(|(path, line)| {
+            format!("{}:{line}", path.file_name().unwrap_or_default().to_string_lossy())
+        });
+        match (self.function_at(pc), line) {
+            (None, _) => format!("at {pc:#x}"),
+            (Some(function), None) => format!("in {function} ({pc:#x})"),
+            (Some(function), Some(line)) => {
+                let name = function.rsplit_once('+').map_or(&*function, |(name, _)| name);
+                format!("in {name}, {line} ({pc:#x})")
+            }
+        }
+    }
+
+    /// The instructions that run whenever the block at `start` does, up to the
+    /// next one of the sorted `blocks`. Assumes that calls return.
+    pub fn block(&self, start: u64, blocks: &[u64]) -> impl Iterator<Item = u64> + use<'_> {
+        let next = blocks[blocks.partition_point(|&ipa| ipa <= start)..].first().copied();
+        let code = self.segments.iter().find(|s| {
+            s.executable && start >= s.ipa && start - s.ipa < s.bytes.len() as u64
+        });
+        let mut ended = false;
+        let words = code.map_or(&[][..], |s| s.bytes[(start - s.ipa) as usize..].as_chunks().0);
+        let pcs = (start..).step_by(4).zip(words);
+        pcs.take_while(move |&(pc, word)| {
+            let was_ended = ended;
+            let word = u32::from_le_bytes(*word);
+            // B, BR and RET.
+            ended = word & 0xfc00_0000 == 0x1400_0000 || word & 0xff9f_fc1f == 0xd61f_0000
+                || word & 0xffff_fc1f == 0xd65f_0000;
+            !was_ended && next.is_none_or(|next| pc < next)
+        })
+        .map(|(pc, _)| pc)
     }
 
     /// The address whose shadow byte is at `ipa`, rounded down to 8.
@@ -86,9 +132,10 @@ impl Target {
                 executable: field(header + 4, 4)? & 1 != 0,
             });
         }
-        let mut target = Self { entry: field(24, 8)?, segments, symbols: Vec::new(), shadow: None };
+        let mut target = Self { segments, entry: field(24, 8)?, ..Self::raw(Vec::new()) };
         // Names only help the reader, so a damaged table is no error.
         target.read_symbols(file);
+        target.lines = section(file, b".debug_line").map(Lines::read).unwrap_or_default();
         Some(target)
     }
 
@@ -110,8 +157,10 @@ impl Target {
             let name = name.split(|&byte| byte == 0).next()?;
             let name = String::from_utf8_lossy(name).into_owned();
             let ipa = self::field(symbol, 8, 8)?;
-            if name == "__asan_shadow_offset" {
-                self.shadow = Some(ipa);
+            match name.as_str() {
+                "__asan_shadow_offset" => self.shadow = Some(ipa),
+                "noresidue_compares" => self.compares = Some(ipa),
+                _ => {}
             }
             // `$x` and `$d` only mark where code and data begin.
             let is_label = matches!(symbol[4] & 0xf, FUNCTION | UNTYPED);
@@ -163,6 +212,22 @@ impl Target {
         }
         blocks.into_iter().filter(|&ipa| self.is_code(ipa)).collect()
     }
+}
+
+/// The contents of the ELF section with this name.
+fn section<'a>(file: &'a [u8], name: &[u8]) -> Option<&'a [u8]> {
+    let (table, size) = (field(file, 40, 8)? as usize, field(file, 58, 2)? as usize);
+    let contents = |n: u64| {
+        let header = table.checked_add(size.checked_mul(n as usize)?)?;
+        let offset = field(file, header + 24, 8)? as usize;
+        let len = field(file, header + 32, 8)? as usize;
+        Some((header, file.get(offset..offset.checked_add(len)?)?))
+    };
+    let names = contents(field(file, 62, 2)?)?.1;
+    (0..field(file, 60, 2)?).filter_map(contents).find_map(|(header, contents)| {
+        let rest = names.get(field(file, header, 4)? as usize..)?.strip_prefix(name)?;
+        (rest.first() == Some(&0)).then_some(contents)
+    })
 }
 
 /// A little-endian number of up to 8 bytes.

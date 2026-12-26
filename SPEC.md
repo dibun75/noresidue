@@ -220,8 +220,8 @@ whose segments lie in guest RAM, or raw code loaded and entered at `RAM_BASE`.
 - The run ends with `HVC #1`. `HVC #3`, an unmapped access or an exception is a crash, a timeout is a
   hang.
 - A crash is identified by its kind and `PC`, and for `HVC #3` also by `X30`, the caller. Its input is
-  then shortened, and what remains zeroed, for as long as that crash stays the same. It is reported only after the same input was run
-  again after a reset and in a new VM. The report says if either did not crash.
+  then shortened, and what remains zeroed, for as long as that crash stays the same. It is
+  reported only after the same input was run again in a new VM and after a reset. The report says if either did not crash.
 - Coverage points are the targets of direct branches in executable segments, and the instruction after
   each conditional one. Data in an executable segment could be mistaken for code.
 
@@ -235,6 +235,24 @@ between heap and stack. `targets/asan.c` maintains it and reports an error with 
 `X4` = the shadow byte that forbids it, `X30` = where. Not noticed: an access that skips over a redzone
 into other valid memory, one of the up to 7 bytes before an input that does not start on a multiple of
 8, and a stack overflow, which runs into the shadow.
+
+**Names and lines.** Functions come from the ELF symbol table, lines from a DWARF 4 `.debug_line`
+section, which `build.sh` asks for. Both are optional. Code that the compiler shared between lines has
+no line.
+
+**Comparisons.** `build.sh` has the compiler call `targets/compares.c` before each comparison
+(`-fsanitize-coverage=trace-cmp`). It records nothing unless the host sets `on` in the table at the
+symbol `noresidue_compares`: `u32 on`, `u32 count`, then 1000 records of `u64 size, a, b`. The host does
+that for one extra run of each input that reached new code. Wherever the input holds one of the two
+values, in either byte order, it then tries the other one, and its neighbours. If one is the length of
+the input, it tries the other length. Half of the later inputs come from this, while there are any.
+`--no-compares` turns it off.
+
+**Resuming.** `--resume DIR` names a directory with one file for each input that reached new code. They
+run first the next time, and their number changes the seed.
+
+**Coverage page.** `--coverage-html FILE` counts a line as reached if any block with code from it ran. It
+assumes that calls return. Code in a block that no direct branch leads to is left out.
 
 **Several processes.** `--jobs N` starts N copies of the program, because a process can have one VM
 only. Each has its own seed and a share of the inputs. They report to the parent through pipes, and it

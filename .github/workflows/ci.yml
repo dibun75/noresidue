@@ -26,3 +26,4 @@ jobs:
       - run: sh targets/build.sh targets/stb_image
       - run: sh targets/build.sh --asan targets/stb_image
       - run: sh targets/build.sh --asan targets/planted_bugs
+      - run: sh targets/build.sh targets/magic_values

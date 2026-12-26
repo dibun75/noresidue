@@ -1,10 +1,12 @@
 //! Statistics the vCPU thread publishes and the UI thread polls.
 //!
-//! Each counter is only added to, or has one writer. There are no locks, so the UI can never stall a run. Readers
-//! may see one counter a moment ahead of another, which is fine for display.
+//! Each counter is only added to, or has one writer, and needs no lock, so the UI
+//! can never stall a run. Readers may see one counter a moment ahead of another,
+//! which is fine for display. Only a new crash, which is rare, takes a lock.
 
 use noresidue_core::TelemetrySnapshot;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering::Relaxed};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 pub const OUTCOMES: [&str; 8] = [
@@ -19,10 +21,14 @@ pub const OUTCOMES: [&str; 8] = [
 ];
 
 const SERIAL_CAP: usize = 4096;
+pub const MAX_JOBS: usize = 64;
 
 pub struct Stats {
     pub execs: AtomicU64,
-    pub unique_findings: AtomicU64,
+    /// Of each worker, if there are several.
+    pub worker_execs: [AtomicU64; MAX_JOBS],
+    /// What and where, oldest first.
+    crashes: Mutex<Vec<String>>,
     /// Blocks reached.
     pub covered: AtomicU64,
     pub outcomes: [AtomicU64; OUTCOMES.len()],
@@ -35,7 +41,9 @@ pub struct Stats {
     serial_written: AtomicU64,
     /// The UI asks the fuzz loop to stop.
     pub stop: AtomicBool,
-    /// The fuzz loop has ended; the numbers are final.
+    /// All inputs have run, and the crashes are being shrunk and confirmed.
+    pub checking: AtomicBool,
+    /// The numbers are final.
     pub finished: AtomicBool,
 }
 
@@ -43,7 +51,8 @@ impl Stats {
     pub fn new() -> Self {
         Self {
             execs: AtomicU64::new(0),
-            unique_findings: AtomicU64::new(0),
+            worker_execs: [const { AtomicU64::new(0) }; MAX_JOBS],
+            crashes: Mutex::new(Vec::new()),
             covered: AtomicU64::new(0),
             outcomes: [const { AtomicU64::new(0) }; OUTCOMES.len()],
             reset: Histogram::new(),
@@ -54,8 +63,17 @@ impl Stats {
             serial: [const { AtomicU8::new(0) }; SERIAL_CAP],
             serial_written: AtomicU64::new(0),
             stop: AtomicBool::new(false),
+            checking: AtomicBool::new(false),
             finished: AtomicBool::new(false),
         }
+    }
+
+    pub fn push_crash(&self, crash: String) {
+        self.crashes.lock().unwrap_or_else(PoisonError::into_inner).push(crash);
+    }
+
+    pub fn crashes(&self) -> Vec<String> {
+        self.crashes.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     pub fn publish_telemetry(&self, t: &TelemetrySnapshot) {

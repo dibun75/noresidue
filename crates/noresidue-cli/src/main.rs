@@ -1,7 +1,10 @@
 //! `noresidue`: run and fuzz bare-metal AArch64 payloads in a snapshotting microVM.
 
 mod audit;
+mod compares;
+mod coverage;
 mod fuzz;
+mod lines;
 mod stats;
 mod target;
 mod triage;
@@ -99,6 +102,16 @@ struct FuzzArgs {
     /// Directory to write the crashing inputs to.
     #[arg(long)]
     save: Option<PathBuf>,
+    /// Directory that keeps every input that reached new code. The next run with
+    /// the same directory continues from them.
+    #[arg(long)]
+    resume: Option<PathBuf>,
+    /// Write a web page that shows which lines of the source were reached.
+    #[arg(long, value_name = "FILE", conflicts_with = "no_coverage")]
+    coverage_html: Option<PathBuf>,
+    /// Do not learn values from the comparisons that the target makes.
+    #[arg(long)]
+    no_compares: bool,
     /// Do not track which code the inputs reach.
     #[arg(long)]
     no_coverage: bool,
@@ -197,8 +210,7 @@ fn run(args: &RunArgs) -> Result<ExitCode, Box<dyn Error>> {
     let t = vm.telemetry();
     println!("exit:      {}", triage::describe_stop(&target, &vm, &exit)?);
     let pc = triage::site(&vm, &exit)?.location().map_or_else(|| vm.pc(), Ok)?;
-    let function = target.function_at(pc).map(|name| format!(" in {name}")).unwrap_or_default();
-    println!("pc:        {pc:#x}{function}");
+    println!("stopped:   {}", target.place(pc));
     println!("serial:    {:?}", String::from_utf8_lossy(vm.serial_output()));
     if vm.serial_dropped() > 0 {
         println!("           {} more bytes were dropped", vm.serial_dropped());
