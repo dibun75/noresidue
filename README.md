@@ -148,6 +148,8 @@ The exact contract is in [SPEC.md](SPEC.md). The specification the project start
 
 ## Benchmarks
 
+### Apple M1
+
 Apple M1, macOS 27.3, 64 MiB guest, on battery with other programs open (load average 4.3).
 
 | p50 | dirty-page reset | full copy | speedup |
@@ -183,8 +185,37 @@ The full copy also slows down with scattered pages, although it protects RAM wit
 Hypervisor.framework keeps permission ranges in a flat list in userspace, and merging N of them back
 takes time that grows with N squared (finding 12).
 
-Charts and percentiles: [benches/results/report.html](benches/results/report.html). Method:
-[benches/README.md](benches/README.md).
+Charts and percentiles: [benches/results/report.html](benches/results/report.html).
+
+### Apple M4 Pro
+
+Apple M4 Pro, macOS 27.3, 64 MiB guest, on AC power (load average 3.5).
+
+| p50 | dirty-page reset | full copy | speedup |
+|---|---|---|---|
+| 1 dirty page | 2.75 µs | 970 µs | 353x |
+| 64 contiguous | 61.1 µs | 1,027 µs | 17x |
+| 64 scattered | 116 µs | 1,089 µs | 9.4x |
+| 512 contiguous | 0.51 ms | 1.38 ms | 2.7x |
+| 512 scattered | 1.16 ms | 1.96 ms | 1.7x |
+| 3,967 contiguous (97% of RAM) | 4.00 ms | 4.09 ms | 1.02x |
+| 1,984 scattered (48% of RAM) | 8.76 ms | 7.54 ms | 0.86x |
+
+| | Value |
+|---|---|
+| New VM to first UART byte, p50 | 41.2 µs |
+| HVC exit round trip, p50 | 750 ns |
+| UART store round trip, p50 | 833 ns |
+| Fuzzing the built-in parser, one process, no coverage | 55,672 execs/s |
+
+The faster cores move the crossover. For scattered pages the dirty-page reset stops beating a full
+copy at about 1,290 pages on the M4 (the 1,984-scattered row above is already a full copy's win),
+while contiguous pages stay cheaper up to the largest run that fits. The multi-process stb_image
+sweep has not been re-run on the M4.
+
+Charts and percentiles: [benches/results/m4-pro/report.html](benches/results/m4-pro/report.html).
+
+Method: [benches/README.md](benches/README.md).
 
 ## Isolation boundaries
 

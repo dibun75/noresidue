@@ -28,6 +28,9 @@ the current directory. The exit status is non-zero if any measurement fails, a
 guest stops for an unexpected reason, a dirty-page count is wrong, or restored
 RAM differs from the snapshot; no result files are written then.
 
+`benches/results/m4-pro/` holds a committed run from an Apple M4 Pro, kept
+alongside the Apple M1 run in `benches/results/` so the README can show both.
+
 CSV columns: `benchmark, variant, pattern, phase, param, iteration, value_ns, outcome`.
 For `restore`, `variant` is `dirty-contiguous`, `dirty-scattered` or `full-copy`, and `pattern` says
 which pages were dirty (`contiguous` or `scattered`), also for `full-copy`. It is empty otherwise.
