@@ -196,8 +196,10 @@ kernel are trusted, and noresidue does not sandbox its own process.
 authentication keys, the instruction cache, stage-1 translations and pending cancels. The audit is
 evidence for this, not proof.
 
-**Not covered:** implementation-defined registers, timing (the guest can read a running counter), and
-cache or branch predictor side channels.
+**Not covered:** implementation-defined registers, timing (the guest can read a running counter),
+cache or branch predictor side channels, and on M4 `CSSELR_EL1`, which Hypervisor.framework reports as
+restored but does not actually change, so a guest can carry a few bits across a reset
+([finding 11](FINDINGS.md)).
 
 ## Layout
 

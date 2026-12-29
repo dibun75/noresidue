@@ -180,6 +180,15 @@ it lists 27 leaking registers; now it finds 66 writable ones and none leaks.
 
     cargo test -p noresidue-guests --test adversarial no_system_register -- --test-threads=1 --nocapture
 
+**On M4 the host cannot restore `CSSELR_EL1`.** The same audit on an Apple M4 Pro (macOS 27.3) shows
+`CSSELR_EL1` leaking again, and the fix above does not hold there: `hv_vcpu_set_sys_reg(CSSELR_EL1, …)`
+returns success but does not change the guest's copy, and `hv_vcpu_get_sys_reg` reads a value decoupled
+from it. The host therefore cannot scrub the register; only a write from inside the guest can, and the
+reset stays host-side and does not do that. So on M4 a guest can carry a few bits of cache-selector
+state (`CSSELR_EL1` chooses the level `CCSIDR_EL1` reports) from one run to the next. It does not cross
+VMs, and the register is absent on M1. Listed under "not covered", below. `ACTLR_EL1` restores
+correctly on M4.
+
 ## 12. Scattered dirty pages make `hv_vm_protect` quadratic, in Apple's userspace code
 
 **Symptom.** `full_restore_snapshot()` takes 11.5 ms for 3,967 adjacent dirty pages but 15.7 ms for
@@ -295,6 +304,10 @@ What is **not** covered:
 - **Time.** The guest can read the running virtual counter, so runs can tell the time apart.
 - **Microarchitectural state** (caches, branch predictors). Nothing flushes it for this purpose, and
   side channels were not tested.
+- **`CSSELR_EL1` on M4.** The host cannot restore it there (finding 11): `hv_vcpu_set_sys_reg` reports
+  success but does not change the guest's copy, so a guest can pass a few bits of cache-selector state
+  between runs. Scrubbing it would need a write from inside the guest on every reset, which the
+  host-side reset does not do. It does not cross VMs, and the register is absent on M1.
 - **Hypervisor.framework and the kernel** are trusted. noresidue adds no sandbox around its own process.
 
 ## Design notes
