@@ -210,8 +210,17 @@ Apple M4 Pro, macOS 27.3, 64 MiB guest, on AC power (load average 3.5).
 
 The faster cores move the crossover. For scattered pages the dirty-page reset stops beating a full
 copy at about 1,290 pages on the M4 (the 1,984-scattered row above is already a full copy's win),
-while contiguous pages stay cheaper up to the largest run that fits. The multi-process stb_image
-sweep has not been re-run on the M4.
+while contiguous pages stay cheaper up to the largest run that fits.
+
+Fuzzing stb_image with several processes, in execs/s, best of five runs of 300,000 inputs per
+process. The machine was in use during these runs, so each figure is the least-contended of the
+five rather than a median; read them as what the hardware can do, not as a like-for-like with the
+M1 medians above. The M4 Pro has eight performance and four efficiency cores.
+
+| Processes | 1 | 2 | 4 | 8 |
+|---|---|---|---|---|
+| Plain | 44,008 | 85,074 | 144,827 | 253,437 |
+| With `--asan` | 25,562 | 46,505 | 80,266 | 143,597 |
 
 Charts and percentiles: [benches/results/m4-pro/report.html](benches/results/m4-pro/report.html).
 
