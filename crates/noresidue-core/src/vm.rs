@@ -339,6 +339,9 @@ pub struct Vm {
     pub(crate) dirty: DirtyPages,
     /// Breakpoints and watchpoints implemented, in that order.
     debug_pairs: [u16; 2],
+    /// Which [`OPTIONAL_SYS_REGS`](crate::snapshot::OPTIONAL_SYS_REGS) this chip
+    /// and macOS support, hence snapshot and restore. Empty on, e.g., M1.
+    pub(crate) optional_sys: Vec<u16>,
     /// Whether the guest wrote a debug register since the last snapshot or
     /// restore. Most never do, and restoring them all is not free.
     pub(crate) debug_dirty: bool,
@@ -396,10 +399,19 @@ impl Vm {
         for reg in crate::snapshot::DEBUG_REGS {
             vcpu.set_sys_reg(reg, vcpu.sys_reg(reg)?)?;
         }
+        // Some registers a guest can carry state through exist only on newer
+        // chips or macOS. Snapshot and restore the ones this machine has; a
+        // failing read means the register is absent here.
+        let optional_sys = crate::snapshot::OPTIONAL_SYS_REGS
+            .iter()
+            .copied()
+            .filter(|&reg| vcpu.sys_reg(reg).is_ok())
+            .collect();
 
         Ok(Self {
             watchdog,
             debug_pairs: vcpu.debug_register_pairs()?,
+            optional_sys,
             debug_dirty: false,
             coverage: Coverage::default(),
             skipped: None,

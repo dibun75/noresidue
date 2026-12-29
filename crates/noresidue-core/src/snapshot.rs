@@ -39,6 +39,12 @@ const SYS_REGS: [u16; 27] = [
     ffi::HV_SYS_REG_CNTV_CVAL_EL0,
 ];
 
+/// System registers that a guest can carry state through but that exist only on
+/// some chips or macOS versions, so they cannot go in the fixed list above. Each
+/// VM probes which it supports and restores only those. `SMPRI_EL1` (SME) is
+/// absent on M1 and present on M4.
+pub(crate) const OPTIONAL_SYS_REGS: [u16; 1] = [ffi::HV_SYS_REG_SMPRI_EL1];
+
 /// Restored only after the guest wrote a debug register: `MDCCINT_EL1`, then
 /// value and control of 16 breakpoints and 16 watchpoints. The framework accepts
 /// all of them, whatever the CPU implements.
@@ -82,7 +88,8 @@ impl RestoreStep {
         steps.extend([Self::WriteProtection, Self::TranslationFlush, Self::DebugRegisters]);
         steps.extend((0..CORE_REGS as u32).map(Self::CoreRegister));
         steps.extend((0..32).map(Self::SimdRegister));
-        steps.extend(SYS_REGS.iter().chain(&ffi::HV_SYS_REG_PAC_KEYS).copied().map(Self::SystemRegister));
+        let sys = SYS_REGS.iter().chain(&ffi::HV_SYS_REG_PAC_KEYS).chain(&OPTIONAL_SYS_REGS);
+        steps.extend(sys.copied().map(Self::SystemRegister));
         steps
     }
 }
@@ -93,10 +100,12 @@ struct CpuState {
     debug: [u64; DEBUG_REGS.len()],
     pac_keys: [u64; ffi::HV_SYS_REG_PAC_KEYS.len()],
     simd: [Q; 32],
+    /// Values of [`Vm::optional_sys`], in the same order.
+    optional: Vec<u64>,
 }
 
 impl CpuState {
-    fn capture(vcpu: &Vcpu) -> Result<Self, VmError> {
+    fn capture(vcpu: &Vcpu, optional_sys: &[u16]) -> Result<Self, VmError> {
         fn read<const N: usize>(vcpu: &Vcpu, regs: &[u16; N]) -> Result<[u64; N], VmError> {
             let mut values = [0; N];
             for (&reg, value) in regs.iter().zip(&mut values) {
@@ -110,6 +119,7 @@ impl CpuState {
             debug: read(vcpu, &DEBUG_REGS)?,
             pac_keys: read(vcpu, &ffi::HV_SYS_REG_PAC_KEYS)?,
             simd: [Q([0; 16]); 32],
+            optional: optional_sys.iter().map(|&reg| vcpu.sys_reg(reg)).collect::<Result<_, _>>()?,
         };
         for (reg, value) in state.core.iter_mut().enumerate() {
             *value = vcpu.reg(reg as u32)?;
@@ -129,7 +139,8 @@ impl CpuState {
         }
         let sys_regs = SYS_REGS.iter().zip(&self.sys);
         let pac_keys = ffi::HV_SYS_REG_PAC_KEYS.iter().zip(&self.pac_keys);
-        for (&reg, &value) in sys_regs.chain(pac_keys) {
+        let optional = vm.optional_sys.iter().zip(&self.optional);
+        for (&reg, &value) in sys_regs.chain(pac_keys).chain(optional) {
             if !vm.skips(RestoreStep::SystemRegister(reg)) {
                 vcpu.set_sys_reg(reg, value)?;
             }
@@ -226,7 +237,7 @@ impl Vm {
     /// Captures RAM and vCPU state, then write-protects RAM so that later guest
     /// writes can be tracked. Replaces any earlier snapshot.
     pub fn take_snapshot(&mut self) -> Result<(), VmError> {
-        let cpu = CpuState::capture(&self.vcpu)?;
+        let cpu = CpuState::capture(&self.vcpu, &self.optional_sys)?;
         let mut baseline_ram = match self.snapshot.take() {
             Some(old) => old.baseline_ram,
             None => Vec::with_capacity(self.ram.len()),
