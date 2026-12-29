@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Resets restore `SMPRI_EL1` on the chips that have it (Apple M4 and newer); earlier versions left it
+  for the next run to read.
+- The host cannot restore `CSSELR_EL1` on the M4, so it is documented as a known limitation
+  (finding 11) rather than scrubbed.
+- Benchmarks for the Apple M4 Pro, kept alongside the Apple M1 numbers.
+
 ## 0.3.0
 
 - Crash reports name the line of source.
