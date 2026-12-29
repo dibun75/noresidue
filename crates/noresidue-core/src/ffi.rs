@@ -60,6 +60,8 @@ pub const HV_SYS_REG_CONTEXTIDR_EL1: u16 = 0xc681;
 pub const HV_SYS_REG_TPIDR_EL1: u16 = 0xc684;
 pub const HV_SYS_REG_CNTKCTL_EL1: u16 = 0xc708;
 pub const HV_SYS_REG_CSSELR_EL1: u16 = 0xd000;
+/// SME streaming-mode priority. macOS 15.2; absent on chips without SME (M1).
+pub const HV_SYS_REG_SMPRI_EL1: u16 = 0xc094;
 pub const HV_SYS_REG_TPIDR_EL0: u16 = 0xde82;
 pub const HV_SYS_REG_TPIDRRO_EL0: u16 = 0xde83;
 pub const HV_SYS_REG_CNTV_CTL_EL0: u16 = 0xdf19;
