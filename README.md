@@ -19,6 +19,9 @@ $ noresidue audit
 **No residue.** After every reset the guest saw what it sees in a new VM.
 ```
 
+That is the result on an M1. On an M4 Pro the audit finds one leak that the host cannot fix: the register
+`CSSELR_EL1`, which can carry a few bits from one run to the next ([finding 11](FINDINGS.md)).
+
 The audit is worth having because it was right about us. noresidue had 100 passing tests, one of them
 for this very problem, when the audit showed that a guest could still read memory through the page
 tables of the run before it ([finding 6](FINDINGS.md)).
@@ -27,8 +30,8 @@ tables of the run before it ([finding 6](FINDINGS.md)).
 
 ## Quickstart
 
-Needs an Apple Silicon Mac, macOS 15 or later, Rust and the Xcode command line tools. Tested only on
-an M1 with macOS 27.3. The cargo runner signs each binary with the hypervisor entitlement.
+Needs an Apple Silicon Mac, macOS 15 or later, Rust and the Xcode command line tools. Tested on an
+M1 and an M4 Pro, both with macOS 27.3. The cargo runner signs each binary with the hypervisor entitlement.
 
 ```sh
 git clone https://github.com/dibun75/noresidue && cd noresidue
@@ -52,7 +55,8 @@ that the audit notices. On an M1 it catches all 108 steps whose absence a guest 
 two restore registers that a guest cannot change there.
 
 **Other chips.** Registers and caches differ between chips, so a result counts for one chip and one
-macOS version. [reports/](reports/README.md) collects them. It has only an M1 so far, and running the
+macOS version. [reports/](reports/README.md) collects them. It has only an M1 so far: the M4 Pro
+result is in [finding 11](FINDINGS.md). Not covered yet are the M2, M3 and M5, and running the
 audit on another Mac is the most useful contribution.
 
 **Other VMMs.** The audit runs on anything that implements a trait with six methods: write, read, run,
